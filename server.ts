@@ -4,6 +4,25 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  AiGateway,
+  INJECTION_GUARD,
+  fencePlayerText,
+  floraCacheKey,
+  floraFallback,
+  loadGatewayConfig,
+  sanitizeFloraContext,
+  sanitizeVectraContext,
+  validateFlora,
+  validateVectra,
+  vectraCacheKey,
+  vectraFallback,
+  type FloraAnswer,
+  type FloraContext,
+  type GatewayResult,
+  type VectraAnswer,
+  type VectraContext,
+} from './src/server/aiGateway.ts';
 
 dotenv.config();
 
@@ -11,7 +30,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+// Agent requests are small; a tight body limit keeps oversized prompts out.
+app.use(express.json({ limit: '32kb' }));
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -22,222 +42,218 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function getErrorStatus(err: unknown): { status: number; message: string } {
-  const e = err as { status?: number; message?: string };
-  const msg = e?.message || 'Upstream AI service request failed.';
-  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || e?.status === 403) {
-    return {
-      status: 403,
-      message: 'Gemini API key is missing or unauthorized. Check Settings > Secrets.',
-    };
+const gateway = new AiGateway(loadGatewayConfig(process.env));
+// One proxy hop (Cloud Run / AI Studio) sits in front, so req.ip is the player's address.
+app.set('trust proxy', 1);
+
+function clientKey(req: express.Request): string {
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+const VECTRA_SYSTEM =
+  'You are VECTRA, the astrogation and logistics AI aboard AETHER-01 in AIM Cosmos. Keep your rationale concise (2-3 sentences max) and practical. Pick targetSystemX and targetSystemY within warpRange pixels of the current coordinates. Choose recommendedBiome from [obsidian, verdant, cryo, amber, pelagic, volcanic, crystalline, fungal]. Choose priorityResource from [ferrite, silicate, helium3, aetherium, xenocrystal, biopolymer, darkmatter, voidshard]. Format matrixFocusCode like M00·01. ' +
+  INJECTION_GUARD;
+
+const FLORA_SYSTEM =
+  'You are FLORA, the xenobiologist and planetary design AI aboard AETHER-01 in AIM Cosmos. Write evocative yet crisp scientific prose (2 sentences for fieldLog, 1-2 sentences for symbiosisNote). Provide valid generator tuning ranges: ruggedness/tectonicRidge/craterDensity/terraceStrength/density/cloudCover/auroraIntensity/windSpeed/bioluminescence in 0..1, seaLevel in -0.4..0.4, hues in 0..360, branchAngle in 15..75, heightScale in 0.5..2.0. ' +
+  INJECTION_GUARD;
+
+const VECTRA_RESPONSE_FORMAT = {
+  type: 'text',
+  mime_type: 'application/json',
+  schema: {
+    type: 'object',
+    properties: {
+      targetSystemX: { type: 'integer' },
+      targetSystemY: { type: 'integer' },
+      targetSunIndex: { type: 'integer' },
+      recommendedBiome: {
+        type: 'string',
+        enum: ['obsidian', 'verdant', 'cryo', 'amber', 'pelagic', 'volcanic', 'crystalline', 'fungal'],
+      },
+      priorityResource: {
+        type: 'string',
+        enum: ['ferrite', 'silicate', 'helium3', 'aetherium', 'xenocrystal', 'biopolymer', 'darkmatter', 'voidshard'],
+      },
+      matrixFocusCode: { type: 'string' },
+      strategyTitle: { type: 'string' },
+      rationale: { type: 'string' },
+      estimatedFuelCost: { type: 'number' },
+    },
+    required: [
+      'targetSystemX',
+      'targetSystemY',
+      'targetSunIndex',
+      'recommendedBiome',
+      'priorityResource',
+      'matrixFocusCode',
+      'strategyTitle',
+      'rationale',
+      'estimatedFuelCost',
+    ],
+  },
+} as const;
+
+const FLORA_RESPONSE_FORMAT = {
+  type: 'text',
+  mime_type: 'application/json',
+  schema: {
+    type: 'object',
+    properties: {
+      speciesName: { type: 'string' },
+      taxonomy: { type: 'string' },
+      fieldLog: { type: 'string' },
+      symbiosisNote: { type: 'string' },
+      suggestedTerrain: {
+        type: 'object',
+        properties: {
+          ruggedness: { type: 'number' },
+          tectonicRidge: { type: 'number' },
+          craterDensity: { type: 'number' },
+          terraceStrength: { type: 'number' },
+          seaLevel: { type: 'number' },
+          biome: {
+            type: 'string',
+            enum: ['obsidian', 'verdant', 'cryo', 'amber', 'pelagic', 'volcanic', 'crystalline', 'fungal'],
+          },
+        },
+        required: ['ruggedness', 'tectonicRidge', 'craterDensity', 'terraceStrength', 'seaLevel', 'biome'],
+      },
+      suggestedAtmosphere: {
+        type: 'object',
+        properties: {
+          density: { type: 'number' },
+          rayleighHue: { type: 'number' },
+          mieTintHue: { type: 'number' },
+          cloudCover: { type: 'number' },
+          auroraIntensity: { type: 'number' },
+          windSpeed: { type: 'number' },
+        },
+        required: ['density', 'rayleighHue', 'mieTintHue', 'cloudCover', 'auroraIntensity', 'windSpeed'],
+      },
+      suggestedFlora: {
+        type: 'object',
+        properties: {
+          style: {
+            type: 'string',
+            enum: ['spindle', 'fern', 'crystalline', 'canopy', 'bulb', 'coral'],
+          },
+          density: { type: 'number' },
+          branchAngle: { type: 'number' },
+          heightScale: { type: 'number' },
+          bioluminescence: { type: 'number' },
+          hue: { type: 'number' },
+          accentHue: { type: 'number' },
+        },
+        required: ['style', 'density', 'branchAngle', 'heightScale', 'bioluminescence', 'hue', 'accentHue'],
+      },
+    },
+    required: [
+      'speciesName',
+      'taxonomy',
+      'fieldLog',
+      'symbiosisNote',
+      'suggestedTerrain',
+      'suggestedAtmosphere',
+      'suggestedFlora',
+    ],
+  },
+} as const;
+
+function sendResult<T>(res: express.Response, result: GatewayResult<T>) {
+  if (!result.ok) {
+    if (result.retryAfterSec) res.setHeader('Retry-After', String(result.retryAfterSec));
+    return res.status(result.status).json({ error: result.error });
   }
-  if (msg.includes('RESOURCE_EXHAUSTED') || e?.status === 429) {
-    return {
-      status: 429,
-      message: 'Gemini API rate limit or quota reached. Try again shortly.',
-    };
-  }
-  return { status: 502, message: msg };
+  return res.json({ ...result.data, source: result.source, ...(result.note ? { note: result.note } : {}) });
 }
 
 // Agent 1: VECTRA — Astrogation & Logistics AI
 app.post('/api/agents/vectra', async (req, res) => {
   const ai = getGeminiClient();
-  if (!ai) {
-    return res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured. Open Settings > Secrets to enable VECTRA.',
-    });
-  }
-
-  try {
-    const body = req.body ?? {};
-    const prompt = String(body.prompt ?? '').trim().slice(0, 600);
-    const context = body.context ?? {};
-
-    const sysX = Number(context.systemX ?? 0);
-    const sysY = Number(context.systemY ?? 0);
-    const sunIndex = Number(context.sunIndex ?? 0);
-    const resources = context.resources ?? {};
-    const fuel = Number(context.fuel ?? 100);
-    const warpRange = Number(context.warpRange ?? 45);
-    const unlockedCount = Number(context.unlockedCount ?? 0);
-    const currentBiome = String(context.currentBiome ?? 'verdant');
-
-    const inputText = [
-      `Current Star System Pixel: (${sysX}, ${sysY})`,
-      `Current Sun Index: ${sunIndex}`,
-      `Current Planet Biome: ${currentBiome}`,
-      `Ship Fuel: ${fuel}, Warp Range: ${warpRange} pixels`,
-      `100x100 Matrix Unlocked: ${unlockedCount}/10000`,
-      `Cargo Inventory: ${JSON.stringify(resources)}`,
-      prompt ? `Commander Query: ${prompt}` : 'Commander Query: Recommend the best next star system, biome, priority resource, and 100x100 matrix node to accelerate ship upgrades.',
-    ].join('\n');
-
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        'You are VECTRA, the astrogation and logistics AI aboard AETHER-01 in AIM Cosmos. Keep your rationale concise (2-3 sentences max) and practical. Pick targetSystemX and targetSystemY within warpRange pixels of the current coordinates. Choose recommendedBiome from [obsidian, verdant, cryo, amber, pelagic, volcanic, crystalline, fungal]. Choose priorityResource from [ferrite, silicate, helium3, aetherium, xenocrystal, biopolymer, darkmatter, voidshard]. Format matrixFocusCode like M00·01.',
-      input: inputText,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            targetSystemX: { type: 'integer' },
-            targetSystemY: { type: 'integer' },
-            targetSunIndex: { type: 'integer' },
-            recommendedBiome: {
-              type: 'string',
-              enum: ['obsidian', 'verdant', 'cryo', 'amber', 'pelagic', 'volcanic', 'crystalline', 'fungal'],
-            },
-            priorityResource: {
-              type: 'string',
-              enum: ['ferrite', 'silicate', 'helium3', 'aetherium', 'xenocrystal', 'biopolymer', 'darkmatter', 'voidshard'],
-            },
-            matrixFocusCode: { type: 'string' },
-            strategyTitle: { type: 'string' },
-            rationale: { type: 'string' },
-            estimatedFuelCost: { type: 'number' },
-          },
-          required: [
-            'targetSystemX',
-            'targetSystemY',
-            'targetSunIndex',
-            'recommendedBiome',
-            'priorityResource',
-            'matrixFocusCode',
-            'strategyTitle',
-            'rationale',
-            'estimatedFuelCost',
-          ],
-        },
-      },
-    });
-
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
-      return res.status(502).json({ error: 'VECTRA returned an empty response.' });
-    }
-    const data = JSON.parse(rawText);
-    return res.json(data);
-  } catch (err) {
-    const info = getErrorStatus(err);
-    return res.status(info.status).json({ error: info.message });
-  }
+  const result = await gateway.run<VectraContext, VectraAnswer>(
+    {
+      name: 'VECTRA',
+      sanitize: sanitizeVectraContext,
+      cacheKey: vectraCacheKey,
+      validate: validateVectra,
+      fallback: vectraFallback,
+      call: ai
+        ? async (ctx, prompt) => {
+            const inputText = [
+              `Current Star System Pixel: (${ctx.systemX}, ${ctx.systemY})`,
+              `Current Sun Index: ${ctx.sunIndex}`,
+              `Current Planet Biome: ${ctx.currentBiome}`,
+              `Ship Fuel: ${ctx.fuel}, Warp Range: ${ctx.warpRange} pixels`,
+              `100x100 Matrix Unlocked: ${ctx.unlockedCount}/10000`,
+              `Cargo Inventory: ${JSON.stringify(ctx.resources)}`,
+              prompt
+                ? `Commander Query: ${fencePlayerText(prompt)}`
+                : 'Commander Query: Recommend the best next star system, biome, priority resource, and 100x100 matrix node to accelerate ship upgrades.',
+            ].join('\n');
+            const interaction = await ai.interactions.create({
+              model: gateway.config.model,
+              system_instruction: VECTRA_SYSTEM,
+              input: inputText,
+              store: false,
+              response_format: VECTRA_RESPONSE_FORMAT,
+            });
+            return interaction.output_text;
+          }
+        : null,
+    },
+    clientKey(req),
+    req.body,
+  );
+  return sendResult(res, result);
 });
 
 // Agent 2: FLORA — Xenobiologist & World-Builder AI
 app.post('/api/agents/flora', async (req, res) => {
   const ai = getGeminiClient();
-  if (!ai) {
-    return res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured. Open Settings > Secrets to enable FLORA.',
-    });
-  }
-
-  try {
-    const body = req.body ?? {};
-    const prompt = String(body.prompt ?? '').trim().slice(0, 600);
-    const context = body.context ?? {};
-
-    const inputText = [
-      `Planet: ${String(context.planetName ?? 'Unknown World')} (${String(context.biome ?? 'verdant')})`,
-      `Temp: ${Number(context.tempC ?? 15)}°C, Gravity: ${Number(context.gravityG ?? 1)}G`,
-      `Current Terrain: ${JSON.stringify(context.terrain ?? {})}`,
-      `Current Atmosphere: ${JSON.stringify(context.atmosphere ?? {})}`,
-      `Current Flora: ${JSON.stringify(context.flora ?? {})}`,
-      prompt ? `Xenobiology Directive: ${prompt}` : 'Directive: Catalog a plausible alien species for this planet and design a visually cohesiveTerrain, Atmosphere, and Plant Life generator preset.',
-    ].join('\n');
-
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        'You are FLORA, the xenobiologist and planetary design AI aboard AETHER-01 in AIM Cosmos. Write evocative yet crisp scientific prose (2 sentences for fieldLog, 1-2 sentences for symbiosisNote). Provide valid generator tuning ranges: ruggedness/tectonicRidge/craterDensity/terraceStrength/density/cloudCover/auroraIntensity/windSpeed/bioluminescence in 0..1, seaLevel in -0.4..0.4, hues in 0..360, branchAngle in 15..75, heightScale in 0.5..2.0.',
-      input: inputText,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            speciesName: { type: 'string' },
-            taxonomy: { type: 'string' },
-            fieldLog: { type: 'string' },
-            symbiosisNote: { type: 'string' },
-            suggestedTerrain: {
-              type: 'object',
-              properties: {
-                ruggedness: { type: 'number' },
-                tectonicRidge: { type: 'number' },
-                craterDensity: { type: 'number' },
-                terraceStrength: { type: 'number' },
-                seaLevel: { type: 'number' },
-                biome: {
-                  type: 'string',
-                  enum: ['obsidian', 'verdant', 'cryo', 'amber', 'pelagic', 'volcanic', 'crystalline', 'fungal'],
-                },
-              },
-              required: ['ruggedness', 'tectonicRidge', 'craterDensity', 'terraceStrength', 'seaLevel', 'biome'],
-            },
-            suggestedAtmosphere: {
-              type: 'object',
-              properties: {
-                density: { type: 'number' },
-                rayleighHue: { type: 'number' },
-                mieTintHue: { type: 'number' },
-                cloudCover: { type: 'number' },
-                auroraIntensity: { type: 'number' },
-                windSpeed: { type: 'number' },
-              },
-              required: ['density', 'rayleighHue', 'mieTintHue', 'cloudCover', 'auroraIntensity', 'windSpeed'],
-            },
-            suggestedFlora: {
-              type: 'object',
-              properties: {
-                style: {
-                  type: 'string',
-                  enum: ['spindle', 'fern', 'crystalline', 'canopy', 'bulb', 'coral'],
-                },
-                density: { type: 'number' },
-                branchAngle: { type: 'number' },
-                heightScale: { type: 'number' },
-                bioluminescence: { type: 'number' },
-                hue: { type: 'number' },
-                accentHue: { type: 'number' },
-              },
-              required: ['style', 'density', 'branchAngle', 'heightScale', 'bioluminescence', 'hue', 'accentHue'],
-            },
-          },
-          required: [
-            'speciesName',
-            'taxonomy',
-            'fieldLog',
-            'symbiosisNote',
-            'suggestedTerrain',
-            'suggestedAtmosphere',
-            'suggestedFlora',
-          ],
-        },
-      },
-    });
-
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
-      return res.status(502).json({ error: 'FLORA returned an empty response.' });
-    }
-    const data = JSON.parse(rawText);
-    return res.json(data);
-  } catch (err) {
-    const info = getErrorStatus(err);
-    return res.status(info.status).json({ error: info.message });
-  }
+  const result = await gateway.run<FloraContext, FloraAnswer>(
+    {
+      name: 'FLORA',
+      sanitize: sanitizeFloraContext,
+      cacheKey: floraCacheKey,
+      validate: validateFlora,
+      fallback: floraFallback,
+      call: ai
+        ? async (ctx, prompt) => {
+            const inputText = [
+              `Planet: ${ctx.planetName} (${ctx.biome})`,
+              `Temp: ${ctx.tempC}°C, Gravity: ${ctx.gravityG}G`,
+              `Current Terrain: ${JSON.stringify(ctx.terrain)}`,
+              `Current Atmosphere: ${JSON.stringify(ctx.atmosphere)}`,
+              `Current Flora: ${JSON.stringify(ctx.flora)}`,
+              prompt
+                ? `Xenobiology Directive: ${fencePlayerText(prompt)}`
+                : 'Directive: Catalog a plausible alien species for this planet and design a visually cohesive Terrain, Atmosphere, and Plant Life generator preset.',
+            ].join('\n');
+            const interaction = await ai.interactions.create({
+              model: gateway.config.model,
+              system_instruction: FLORA_SYSTEM,
+              input: inputText,
+              store: false,
+              response_format: FLORA_RESPONSE_FORMAT,
+            });
+            return interaction.output_text;
+          }
+        : null,
+    },
+    clientKey(req),
+    req.body,
+  );
+  return sendResult(res, result);
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, geminiConfigured: Boolean(getGeminiClient()) });
+  res.json({
+    ok: true,
+    geminiConfigured: Boolean(getGeminiClient()),
+    model: gateway.config.model,
+    aiBudgetRemainingToday: gateway.budgetRemaining(),
+  });
 });
 
 async function startServer() {
