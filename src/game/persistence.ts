@@ -5,6 +5,7 @@ import { createFactionState, sanitizeFactionState } from './factions';
 import { sanitizeEcology } from './ecosystems';
 import { sanitizeColonies } from './colonies';
 import { sanitizeDaemonOps } from './daemonOps';
+import { sanitizeCrew } from './crew';
 import type { ResourceBag, SaveData, ShipStats, UpgradeId } from './types';
 import { DEFAULT_SHIP_BLUEPRINT } from './shipDsl';
 import { createInitialCraftedInventory, createInitialSurvival } from './survival';
@@ -123,6 +124,7 @@ export function createDefaultSave(): SaveData {
     ecology: {},
     colonies: {},
     daemonOps: { posts: {}, runs: {} },
+    crew: { members: {}, banter: [], lastBanterAt: 0 },
   };
 }
 
@@ -173,6 +175,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     ecology: sanitizeEcology(parsed.ecology),
     colonies: sanitizeColonies(parsed.colonies),
     daemonOps: sanitizeDaemonOps(parsed.daemonOps),
+    crew: sanitizeCrew(parsed.crew),
   };
 }
 

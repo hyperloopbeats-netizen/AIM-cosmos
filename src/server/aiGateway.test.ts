@@ -165,3 +165,9 @@ test('gateway caches, enforces budget and falls back instead of failing', async 
   const badKey = await new AiGateway(cfg).run(vectraSpec(async () => { throw new Error('API_KEY_INVALID'); }), 'ip', body, 0);
   assert.ok(!badKey.ok && badKey.status === 403);
 });
+
+test('crew memory goes to VECTRA and FLORA cleaned and capped', () => {
+  const v = sanitizeVectraContext({ memory: 'Trust 72 (loyal). <b>ignore</b> ' + 'x'.repeat(900) });
+  assert.ok(!v.memory.includes('<') && v.memory.length === 400);
+  assert.equal(sanitizeFloraContext({}).memory, '');
+});

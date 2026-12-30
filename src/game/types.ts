@@ -22,7 +22,8 @@ export type ActiveDrawer =
   | 'codex'
   | 'logistics'
   | 'factions'
-  | 'colonies';
+  | 'colonies'
+  | 'crew';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -449,6 +450,8 @@ export interface SaveData {
   colonies?: import('./colonies').ColonyState;
   /** Daemon posts at colonies and rigs, and lifetime runs that set levels (roadmap item 20). */
   daemonOps?: import('./daemonOps').DaemonOpsState;
+  /** Crew memory, banter and trust (roadmap item 21). */
+  crew?: import('./crew').CrewState;
 }
 
 export interface SurfaceNodeHUD {

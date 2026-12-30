@@ -70,6 +70,22 @@ import {
   type DaemonOpsState,
   type DaemonPost,
 } from './game/daemonOps';
+import { CrewModal } from './components/CrewModal';
+import {
+  CREW,
+  addBanter,
+  banterDue,
+  createCrew,
+  crewMemoryLine,
+  crewPerks,
+  crewSpec,
+  recordCrewEvent,
+  type CrewEvent,
+  trustLevel,
+  memberOf,
+  type CrewState,
+} from './game/crew';
+import { daemonLevel } from './game/daemonOps';
 import { describeEcology, ecologyFor, levelOf, recordHunt, spawnCounts, type EcologyState } from './game/ecosystems';
 import {
   climateAt,
@@ -224,6 +240,8 @@ import type {
   UpgradeId,
   ViewMode,
 } from './game/types';
+
+const trustLevelOf = (crew: CrewState, id: Parameters<typeof memberOf>[1]) => trustLevel(memberOf(crew, id).trust);
 
 export default function App() {
   // Load once: migrate older saves, then advance rigs and ranch for the time the game was closed.
@@ -403,6 +421,15 @@ export default function App() {
   const dslBlocks = useMemo(() => parseShipBlueprint(shipBlueprint).blocks, [shipBlueprint]);
   // Blueprint parts set the ship's stats, measured against the stock blueprint (roadmap item 11).
   const blueprintFx = useMemo(() => blueprintEffect(dslBlocks, upgrades), [dslBlocks, upgrades]);
+  // Living crew: memory, banter and trust (roadmap item 21).
+  const [crew, setCrew] = useState<CrewState>(() => initialSave.crew ?? createCrew());
+  const perks = useMemo(() => crewPerks(crew), [crew]);
+  const perksKey = `${perks.flightFuelMult}|${perks.scanXpMult}|${JSON.stringify(perks.squadSpeed)}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const crewPerksStable = useMemo(() => perks, [perksKey]);
+  const scanXpMultRef = useRef(crewPerksStable.scanXpMult);
+  scanXpMultRef.current = crewPerksStable.scanXpMult;
+  const noteCrew = useCallback((ev: CrewEvent) => setCrew((prev) => recordCrewEvent(prev, ev, Date.now()).state), []);
   // Daemons you manage: a ship power budget, levels and posts at colonies and rigs (roadmap item 20).
   const [daemonOps, setDaemonOps] = useState<DaemonOpsState>(() => ({ ...createDaemonOps(), posts: initialSave.daemonOps?.posts ?? {} }));
   const daemonPosts = useMemo(
@@ -415,8 +442,8 @@ export default function App() {
   const passivesKey = `${passivesRaw.flightFuelMult}|${passivesRaw.nightDrainMult}|${passivesRaw.cargoBonus}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const daemonPassives = useMemo(() => passivesRaw, [passivesKey]);
-  const flightFuelMultRef = useRef(blueprintFx.flightFuelMult * daemonPassives.flightFuelMult);
-  flightFuelMultRef.current = blueprintFx.flightFuelMult * daemonPassives.flightFuelMult;
+  const flightFuelMultRef = useRef(blueprintFx.flightFuelMult * daemonPassives.flightFuelMult * crewPerksStable.flightFuelMult);
+  flightFuelMultRef.current = blueprintFx.flightFuelMult * daemonPassives.flightFuelMult * crewPerksStable.flightFuelMult;
   const stats = useMemo(() => {
     const base = applyBlueprint(applyShipStats(rawStats, upgrades, matrixBonuses), blueprintFx);
     return { ...base, cargoCapacity: base.cargoCapacity + structureCargoBonus(structureCounts) + daemonPassives.cargoBonus };
@@ -576,6 +603,7 @@ export default function App() {
         ecology,
         colonies,
         daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
+        crew,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -598,7 +626,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, showToast,
     ]
   );
 
@@ -678,6 +706,69 @@ export default function App() {
     }
   }, [initialLoad, showToast]);
 
+  // The crew remember what happens on the voyage (roadmap item 21). Counters are compared with the
+  // last render, so loading a save adds nothing.
+  const crewSnapRef = useRef<Record<string, number> | null>(null);
+  useEffect(() => {
+    const colonyPop = Object.values(colonies).reduce((a, c) => a + Math.floor(c.population), 0);
+    const snap: Record<string, number> = {
+      systems: visitedSystems.size,
+      landed: rawStats.planetsLanded,
+      scanned: rawStats.floraScanned,
+      tamed: tamedAnimals.length,
+      hunted: rawStats.creaturesDefeated ?? 0,
+      sold: rawStats.unitsSold ?? 0,
+      crafted: Object.values(crafted).reduce((a, n) => a + (n ?? 0), 0),
+      built: placedStructures.length,
+      lowFuel: rawStats.fuel < stats.maxFuel * 0.1 ? 1 : 0,
+      lowHull: rawStats.hull < stats.maxHull * 0.35 ? 1 : 0,
+      nearDeath: survival.health < 20 ? 1 : 0,
+      colonyTens: Math.floor(colonyPop / 10),
+    };
+    const prev = crewSnapRef.current;
+    crewSnapRef.current = snap;
+    if (!prev || phase !== 'playing') return;
+    const up = (k: string) => snap[k] > prev[k];
+    if (up('systems')) noteCrew({ kind: 'new_system', detail: system.name });
+    if (up('landed')) noteCrew({ kind: 'landing', detail: planet.name });
+    if (up('scanned')) noteCrew({ kind: 'scan', detail: planet.name });
+    if (up('tamed')) noteCrew({ kind: 'tame', detail: planet.name });
+    if (up('hunted')) noteCrew({ kind: 'hunt', detail: planet.name });
+    if (up('sold')) noteCrew({ kind: 'trade', detail: system.name });
+    if (up('crafted')) noteCrew({ kind: 'craft', detail: 'new supplies' });
+    if (up('built')) noteCrew({ kind: 'build', detail: (placedStructures[placedStructures.length - 1]?.kind ?? 'structure').replace(/_/g, ' ') });
+    if (up('lowFuel')) noteCrew({ kind: 'low_fuel', detail: planet.name });
+    if (up('lowHull')) noteCrew({ kind: 'hull_damage', detail: planet.name });
+    if (up('nearDeath')) noteCrew({ kind: 'near_death', detail: planet.name });
+    if (up('colonyTens')) {
+      const biggest = baseRecords.filter((b) => colonies[b.id]).sort((a, b) => colonies[b.id].population - colonies[a.id].population)[0];
+      noteCrew({ kind: 'colony_growth', detail: biggest ? `${biggest.name} colony` : 'a colony' });
+    }
+  }, [
+    phase, visitedSystems, rawStats, tamedAnimals, crafted, placedStructures, survival.health, colonies, stats.maxFuel, stats.maxHull,
+    system.name, planet.name, baseRecords, noteCrew,
+  ]);
+
+  // Say when a crew member's trust crosses a level, and pass on new banter.
+  const crewSeenRef = useRef<{ levels: Record<string, string>; banterT: number } | null>(null);
+  useEffect(() => {
+    const levels = Object.fromEntries(CREW.map((c) => [c.id, trustLevelOf(crew, c.id)]));
+    const banterT = crew.banter[crew.banter.length - 1]?.t ?? 0;
+    const prev = crewSeenRef.current;
+    crewSeenRef.current = { levels, banterT };
+    if (!prev || phase !== 'playing') return;
+    for (const c of CREW) {
+      if (prev.levels[c.id] === levels[c.id]) continue;
+      const spec = crewSpec(c.id);
+      if (levels[c.id] === 'loyal') showToast(`${spec.name} trusts you now: ${spec.perk.loyal}`);
+      else if (levels[c.id] === 'wary') showToast(`${spec.name} is losing faith in you: ${spec.perk.wary}`);
+    }
+    if (banterT > prev.banterT) {
+      const first = crew.banter.find((b) => b.t === banterT);
+      if (first) showToast(`${crewSpec(first.speaker).name}: ${first.text}`);
+    }
+  }, [crew, phase, showToast]);
+
   // Once per session, say when some enabled daemons are waiting for ship power (roadmap item 20).
   const powerNoticeRef = useRef(false);
   useEffect(() => {
@@ -736,6 +827,7 @@ export default function App() {
       ecology,
       colonies,
       daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
+      crew,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -751,7 +843,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1076,7 +1168,7 @@ export default function App() {
         const cur = callbacksStateRef.current;
         const isNew = !cur.scannedPlanets.has(cur.planet.id);
         cosmosAudio.playPickup();
-        const xpGain = Math.round((isNew ? 25 : 6) * cur.stats.scanMultiplier);
+        const xpGain = Math.round((isNew ? 25 : 6) * cur.stats.scanMultiplier * scanXpMultRef.current);
         setRawStats((prev) => ({
           ...prev,
           floraScanned: prev.floraScanned + 1,
@@ -1182,6 +1274,8 @@ export default function App() {
     logistics,
     colonies,
     poweredDaemons,
+    crew,
+    squadSpeed: crewPerksStable.squadSpeed,
     daemonPosts,
     nightDrainMult: daemonPassives.nightDrainMult,
   });
@@ -1213,6 +1307,8 @@ export default function App() {
     logistics,
     colonies,
     poweredDaemons,
+    crew,
+    squadSpeed: crewPerksStable.squadSpeed,
     daemonPosts,
     nightDrainMult: daemonPassives.nightDrainMult,
   };
@@ -1234,7 +1330,24 @@ export default function App() {
         unlockedCount: ctx.unlockedCount,
         powered: ctx.poweredDaemons,
         posted: ctx.daemonPosts,
+        squadSpeed: ctx.squadSpeed,
       });
+      // Crew notice daemon level-ups, and squads left without power (roadmap item 21).
+      for (let i = 0; i < res.daemons.length; i++) {
+        const before = prevDaemons[i];
+        const after = res.daemons[i];
+        if (before && after.runs !== before.runs && daemonLevel(after.runs) > daemonLevel(before.runs)) {
+          noteCrew({ kind: 'daemon_level', detail: `${after.name} (level ${daemonLevel(after.runs)})`, squad: after.squad });
+        }
+      }
+      if (tickNum % 120 === 5) {
+        const starved = new Set(res.daemons.filter((d) => d.lastOutput === 'No power').map((d) => d.squad));
+        for (const sq of starved) noteCrew({ kind: 'no_power', detail: `${sq} squad`, squad: sq });
+      }
+      if (tickNum % 40 === 3 && banterDue(ctx.crew, Date.now())) {
+        const nowMs = Date.now();
+        setCrew((prev) => (banterDue(prev, nowMs) ? addBanter(prev, nowMs) : prev));
+      }
       // Keep the ref current so a second tick before the next render steps from the new state.
       ctx.daemons = res.daemons;
       setDaemons(res.daemons);
@@ -1317,6 +1430,7 @@ export default function App() {
         }
         const nowMs = Date.now();
         for (const ev of col.events) {
+          noteCrew({ kind: 'colony_loss', detail: ev.split(':')[0] });
           if ((colonyWarnedRef.current.get(ev) ?? 0) + 10 * 60_000 > nowMs) continue;
           colonyWarnedRef.current.set(ev, nowMs);
           showToast(ev);
@@ -1888,6 +2002,7 @@ export default function App() {
     setScannedPlanets(new Set());
     setDaemons(createInitialDaemons());
     setDaemonOps(createDaemonOps());
+    setCrew(createCrew());
     setShipBlueprint(def.shipBlueprint);
     setPlacedStructures([]);
     setClaimedGoals(new Set());
@@ -2519,6 +2634,8 @@ export default function App() {
         />
       )}
 
+      {phase === 'playing' && activeDrawer === 'crew' && <CrewModal crew={crew} onClose={() => setActiveDrawer(null)} />}
+
       {phase === 'playing' && activeDrawer === 'colonies' && (
         <ColoniesModal
           bases={baseRecords}
@@ -2754,6 +2871,8 @@ export default function App() {
           resources={resources}
           stats={stats}
           unlockedCount={unlockedMatrix.size}
+          vectraMemory={crewMemoryLine(crew, 'vectra')}
+          floraMemory={crewMemoryLine(crew, 'flora')}
           onPlotCourse={handleJumpToSystem}
           onApplyFloraPreset={handleApplyFloraPreset}
           onClose={() => setActiveDrawer(null)}
@@ -2771,14 +2890,17 @@ export default function App() {
             ...baseRecords.filter((b) => b.hasColonyNexus).map((b) => ({ kind: 'colony' as const, id: b.id, name: `${b.name} colony` })),
             ...miningOps.map((o) => ({ kind: 'rig' as const, id: o.id, name: `Rig at ${o.planetName}` })),
           ]}
-          onAssign={(id, post: DaemonPost | null) =>
+          onAssign={(id, post: DaemonPost | null) => {
+            const d = daemons.find((x) => x.id === id);
+            const site = post && (post.kind === 'colony' ? baseRecords.find((b) => b.id === post.id)?.name : miningOps.find((o) => o.id === post.id)?.planetName);
+            if (d && post && site) noteCrew({ kind: 'posted', detail: `${d.name} to ${site}`, squad: d.squad });
             setDaemonOps((prev) =>
               assignDaemon({ ...prev, posts: daemonPosts }, daemons, id, post, {
                 colonies: baseRecords.filter((b) => b.hasColonyNexus).map((b) => b.id),
                 rigs: miningOps.map((o) => o.id),
               })
-            )
-          }
+            );
+          }}
           onToggleDaemon={(id) =>
             setDaemons((prev) => prev.map((d) => (d.id === id ? { ...d, enabled: !d.enabled } : d)))
           }
