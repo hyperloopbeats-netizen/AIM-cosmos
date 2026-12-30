@@ -99,6 +99,7 @@ import {
   type WorldDeltaStore,
 } from '../game/deltaStore';
 import { orbitalState } from '../game/orbitalMechanics';
+import { skyBodies } from '../game/worldTypes';
 import {
   advanceOrganicGrowth,
   canFireTameLaserAt,
@@ -359,6 +360,8 @@ export class CosmosWorldEngine {
   private activeChunk: LocalChunkData | null = null;
   private activeChunkKey = '';
   private worldDeltas: WorldDeltaStore | undefined = undefined;
+  /** Every body of the current star (planets, then moons), for the surface sky. */
+  private currentBodies: PlanetInfo[] = [];
   /** Surface sphere radius for the current planet, from its world recipe. */
   private planetRadius = PLANET_RADIUS;
   private upgrades: Record<UpgradeId, number> = {
@@ -1028,6 +1031,7 @@ export class CosmosWorldEngine {
     worldDeltas?: WorldDeltaStore;
   }): void {
     this.worldDeltas = params.worldDeltas;
+    this.currentBodies = params.planets;
     const sunChanged = !this.currentSun || this.currentSun.seed !== params.sun.seed;
     const prevMode = this.viewMode;
     const prevPlanetId = this.currentPlanet?.id;
@@ -1199,6 +1203,8 @@ export class CosmosWorldEngine {
     const aniso = this.renderer.capabilities.getMaxAnisotropy();
 
     planets.forEach((p, idx) => {
+      // Moons are drawn around their parent below, not as separate orbits.
+      if (p.parentId) return;
       const oDist = p.orbitDistance * ORBIT_SCALE;
       const pRad = p.radius * ORBIT_SCALE * 0.6;
       const pts: THREE.Vector3[] = [];
@@ -1363,7 +1369,15 @@ export class CosmosWorldEngine {
       new THREE.SphereGeometry(210, 20, 14),
       new THREE.MeshBasicMaterial({ color: sunColor, fog: false })
     );
-    sunDisk.position.set(110 * 24, 108 * 24, -125 * 24);
+    // True sky (world types): the real star, a moon's parent and sibling planets where they actually are.
+    const sky = skyBodies(planet, this.currentBodies, this.currentSun ?? { colorHex: '#fff4d6', radiusSolar: 1 }, this.elapsed);
+    const skyStar = sky.find((b) => b.kind === 'star');
+    if (skyStar) {
+      sunDisk.position.set(skyStar.dir[0] * 4300, skyStar.dir[1] * 4300, skyStar.dir[2] * 4300);
+      sunDisk.scale.setScalar(Math.min(2.4, Math.max(0.45, (skyStar.angularRadius * 4300) / 210)));
+    } else {
+      sunDisk.position.set(110 * 24, 108 * 24, -125 * 24);
+    }
     this.surfaceGroup.add(sunDisk);
 
     const coronaCanvas = document.createElement('canvas');
@@ -1391,7 +1405,7 @@ export class CosmosWorldEngine {
       })
     );
     sunCorona.position.copy(sunDisk.position);
-    sunCorona.scale.set(1250, 1250, 1);
+    sunCorona.scale.set(1250 * sunDisk.scale.x, 1250 * sunDisk.scale.x, 1);
     this.surfaceGroup.add(sunCorona);
 
     // Banded Gas Giant canvas texture (warm cream/peach/teal atmospheric bands)
@@ -1419,7 +1433,14 @@ export class CosmosWorldEngine {
     ggTex.colorSpace = THREE.SRGBColorSpace;
 
     const moonGroup = new THREE.Group();
-    moonGroup.position.set(1150, 1980, -2150);
+    // The banded ringed giant only shows when a gas giant (or a moon's parent) is really in this sky.
+    const skyGiant = sky.find((b) => b.kind === 'parent') ?? sky.find((b) => b.kind === 'sibling' && b.colorHex === '#d9c3a5');
+    if (skyGiant) {
+      moonGroup.position.set(skyGiant.dir[0] * 4000, skyGiant.dir[1] * 4000, skyGiant.dir[2] * 4000);
+      moonGroup.scale.setScalar(Math.min(2.2, Math.max(0.2, (skyGiant.angularRadius * 4000) / 330)));
+    } else {
+      moonGroup.visible = false;
+    }
     const moonSphere = new THREE.Mesh(
       new THREE.SphereGeometry(330, 32, 24),
       new THREE.MeshBasicMaterial({ map: ggTex, fog: false })
@@ -1462,6 +1483,18 @@ export class CosmosWorldEngine {
       moonGroup.add(rMesh);
     });
     this.surfaceGroup.add(moonGroup);
+
+    // Other planets of the system as small discs at their real bearings.
+    for (const b of sky) {
+      if (b.kind === 'star' || b === skyGiant) continue;
+      const r = Math.max(6, b.angularRadius * 4000);
+      const disc = new THREE.Mesh(
+        new THREE.SphereGeometry(r, 12, 8),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(b.colorHex), fog: false })
+      );
+      disc.position.set(b.dir[0] * 4000, b.dir[1] * 4000, b.dir[2] * 4000);
+      this.surfaceGroup.add(disc);
+    }
 
     // 2. Massive 20x Round Planetoid Terrain: High-precision Global Shell + Local 72x72 Sanctuary Cap!
     // (Using SphereGeometry/cap eliminates the 196m chord gap of coarse IcosahedronGeometry(1120,5) so zero floating objects!)
@@ -2136,7 +2169,12 @@ export class CosmosWorldEngine {
       this.orbitYaw += this.moveStick.x * dt * 0.65;
 
       this.orbitDist = THREE.MathUtils.damp(this.orbitDist, this.targetOrbitDist, 6, dt);
-      const target = this.orbitPlanets[this.selectedPlanetIndex]?.group.position;
+      // A selected moon frames its parent planet.
+      const selectedBody = this.currentBodies[this.selectedPlanetIndex];
+      const target = (
+        this.orbitPlanets.find((ep) => ep.index === this.selectedPlanetIndex) ??
+        this.orbitPlanets.find((ep) => ep.planet.id === selectedBody?.parentId)
+      )?.group.position;
       const cx = Math.cos(this.orbitYaw) * Math.cos(this.orbitPitch) * this.orbitDist;
       const cy = Math.sin(this.orbitPitch) * this.orbitDist;
       const cz = Math.sin(this.orbitYaw) * Math.cos(this.orbitPitch) * this.orbitDist;

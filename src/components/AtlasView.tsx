@@ -27,6 +27,10 @@ interface AtlasViewProps {
   transferLabelFor?: (planetIdx: number) => string | null;
   /** Places to set down on a planet; the first is always the home pad. */
   landingSitesFor?: (planetIdx: number) => LandingSite[];
+  /** Skim a gas giant for helium-3. */
+  onSkim?: (planetIdx: number) => void;
+  /** The system's asteroid belt, if it has one. */
+  belt?: { label: string; fuel: number; onProspect: () => void } | null;
   onSelectSun: (sunIdx: number) => void;
   onSelectPlanet: (pIdx: number) => void;
   onEnterOrbit: () => void;
@@ -47,6 +51,8 @@ export function AtlasView({
   planRouteTo,
   transferLabelFor,
   landingSitesFor,
+  onSkim,
+  belt,
   onSelectSun,
   onSelectPlanet,
   onEnterOrbit,
@@ -373,13 +379,23 @@ export function AtlasView({
                   >
                     <div className="font-medium truncate">{p.name}</div>
                     <div className="text-[11px] text-slate-400 capitalize">
-                      {p.biome} · {p.tempC}°C · {p.primaryResource}
+                      {p.worldType === 'gas_giant' ? 'gas giant' : p.worldType === 'moon' ? `moon · ${p.biome}` : p.worldType === 'ocean' ? 'ocean world' : p.biome}
+                      {' · '}{p.tempC}°C · {p.worldType === 'gas_giant' ? 'helium3' : p.primaryResource}
                     </div>
                     <div className="text-[10px] font-mono-num text-cyan-300/85 mt-0.5">
                       Tilt {p.axialTiltDeg ?? 18}° · H₂O {(p.waterTableLevel ?? 0) >= 0 ? `+${p.waterTableLevel ?? 0}` : p.waterTableLevel} · {p.scaleMultiplier ?? 20}×
                       {countSectorDeltas(worldDeltas, p.id) > 0 ? ` · Δ${countSectorDeltas(worldDeltas, p.id)}` : ''}
                     </div>
                   </button>
+                  {p.worldType === 'gas_giant' && onSkim ? (
+                    <button
+                      type="button"
+                      onClick={() => onSkim(idx)}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-sky-400 hover:text-[#05080f] text-[11px] font-medium transition-colors cursor-pointer shrink-0"
+                    >
+                      Skim · 3 fuel
+                    </button>
+                  ) : (
                   <button
                     type="button"
                     onClick={() => onLandPlanet(idx)}
@@ -387,7 +403,8 @@ export function AtlasView({
                   >
                     {transferLabelFor?.(idx) ? `Land · ${transferLabelFor(idx)}` : 'Land'}
                   </button>
-                  {landingSitesFor && (
+                  )}
+                  {landingSitesFor && p.worldType !== 'gas_giant' && (
                     <button
                       type="button"
                       onClick={() => setSitesOpenFor(sitesOpenFor === idx ? null : idx)}
@@ -425,6 +442,21 @@ export function AtlasView({
                 )}
                 </div>
               ))}
+              {belt && (
+                <div className="flex items-center justify-between gap-2 p-2 rounded border border-slate-800 bg-slate-900/60 text-xs text-slate-300">
+                  <div>
+                    <div className="font-medium">{belt.label}</div>
+                    <div className="text-[11px] text-slate-400">Asteroid belt · ferrite, silicate, xenocrystal</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={belt.onProspect}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-[#f59e0b] hover:text-[#05080f] text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    Prospect · {belt.fuel} fuel
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </aside>
