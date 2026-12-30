@@ -22,6 +22,8 @@ interface AtlasViewProps {
   onJumpToSystem: (x: number, y: number, sunIdx: number) => void;
   /** The same route planner the jump uses, so the cost shown is the cost charged. */
   planRouteTo: (x: number, y: number) => WarpRoute | null;
+  /** Transfer fuel to land on a planet in this system, or null for the ship's own planet. */
+  transferLabelFor?: (planetIdx: number) => string | null;
   onSelectSun: (sunIdx: number) => void;
   onSelectPlanet: (pIdx: number) => void;
   onEnterOrbit: () => void;
@@ -40,6 +42,7 @@ export function AtlasView({
   warpEfficiency,
   onJumpToSystem,
   planRouteTo,
+  transferLabelFor,
   onSelectSun,
   onSelectPlanet,
   onEnterOrbit,
@@ -377,7 +380,7 @@ export function AtlasView({
                     onClick={() => onLandPlanet(idx)}
                     className="px-2 py-1 rounded bg-slate-800 hover:bg-[#f59e0b] hover:text-[#05080f] text-[11px] font-medium transition-colors cursor-pointer shrink-0"
                   >
-                    Land
+                    {transferLabelFor?.(idx) ? `Land · ${transferLabelFor(idx)}` : 'Land'}
                   </button>
                 </div>
               ))}

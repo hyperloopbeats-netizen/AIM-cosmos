@@ -98,6 +98,7 @@ import {
   countSectorDeltas,
   type WorldDeltaStore,
 } from '../game/deltaStore';
+import { orbitalState } from '../game/orbitalMechanics';
 import {
   advanceOrganicGrowth,
   canFireTameLaserAt,
@@ -917,6 +918,11 @@ export class CosmosWorldEngine {
     cosmosAudio.playBuildPlace();
     this.callbacks.onHabitatDiscovered?.(hab.spec);
     return true;
+  }
+
+  /** Seconds of simulation time, the clock planet orbits run on. */
+  public getElapsed(): number {
+    return this.elapsed;
   }
 
   public triggerWarpEffect(): void {
@@ -2069,12 +2075,13 @@ export class CosmosWorldEngine {
     for (const mat of this.orbitAnimMaterials) mat.uniforms.uTime.value = this.elapsed;
     for (const entry of this.orbitPlanets) {
       const p = entry.planet;
-      const angle = this.wasm.calcOrbitalAngle(p.initialAngle, p.orbitSpeed, this.elapsed);
-      const oDist = p.orbitDistance * ORBIT_SCALE;
+      // Kepler ellipse: planets speed up near periapsis (orbitalMechanics v2).
+      const { angle, radius } = orbitalState(p, this.elapsed);
+      const oDist = radius * ORBIT_SCALE;
       entry.group.position.set(
         Math.cos(angle) * oDist,
         Math.sin(angle) * oDist * Math.sin(p.inclination),
-        Math.sin(angle) * oDist * (1 - p.eccentricity)
+        Math.sin(angle) * oDist
       );
       entry.mesh.rotation.y += dt * 0.25;
       if (entry.ring) entry.ring.rotation.z = 0.25 + Math.sin(this.elapsed * 0.2) * 0.02;
