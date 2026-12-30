@@ -1,0 +1,1800 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CosmosWorldEngine, type WorldTelemetry } from './three/worldEngine';
+import { TitleScreen } from './components/TitleScreen';
+import { AtlasView } from './components/AtlasView';
+import { GeneratorsDrawer } from './components/GeneratorsDrawer';
+import { TerrainDesignerModal } from './components/TerrainDesignerModal';
+import { PersonalComputerModal } from './components/PersonalComputerModal';
+import { SurvivalCraftingModal } from './components/SurvivalCraftingModal';
+import { CombatWeaponModal } from './components/CombatWeaponModal';
+import { MiningOpsModal } from './components/MiningOpsModal';
+import { RanchDomesticationModal } from './components/RanchDomesticationModal';
+import { BaseMapModal } from './components/BaseMapModal';
+import { MonsterStudioModal } from './components/MonsterStudioModal';
+import { DualThumbstickControls } from './components/DualThumbstickControls';
+import { MatrixModal } from './components/MatrixModal';
+import { UpgradesDrawer } from './components/UpgradesDrawer';
+import { AgentsDrawer } from './components/AgentsDrawer';
+import { DaemonsDrawer } from './components/DaemonsDrawer';
+import { KernelDrawer } from './components/KernelDrawer';
+import { PauseModal } from './components/PauseModal';
+import { HudShell } from './components/HudShell';
+import {
+  distanceBetweenSystems,
+  getPlanetsForSun,
+  getStarSystem,
+  getSunInSystem,
+} from './game/universe';
+import {
+  aggregateMatrixBonuses,
+  cellId,
+  getCellStatus,
+  getMatrixCell,
+} from './game/matrix';
+import { createInitialDaemons, stepDaemons } from './game/daemons';
+import { UPGRADE_SPECS, applyShipStats, canAffordUpgrade, sumCargo } from './game/upgrades';
+import { canAffordStructure, getStructureBlueprint, structureCargoBonus } from './game/gameplay';
+import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal } from './game/goals';
+import { parseShipBlueprint } from './game/shipDsl';
+import { clearSave, createDefaultSave, loadSave, persistSave } from './game/persistence';
+import {
+  GENERATOR_VERSION,
+  deriveLocalChunk,
+  makeChunkKey,
+  worldDirToChunk,
+} from './game/worldHierarchy';
+import {
+  countSectorDeltas,
+  createEmptyDeltaStore,
+  makeLocalKey,
+  recordDelta,
+  type DeltaMutationKind,
+  type WorldDeltaStore,
+} from './game/deltaStore';
+import { cosmosAudio } from './game/audio';
+import { initWasmKernelSync } from './game/wasmKernel';
+import {
+  applyCraftedItem,
+  canCraftRecipe,
+  createInitialCraftedInventory,
+  createInitialSurvival,
+  createInitialWeather,
+  restAtShelter,
+  stepSurvival,
+  stepWeather,
+  type CraftedInventory,
+  type CraftedItemId,
+  type CraftingRecipe,
+  type SurvivalState,
+  type WeatherState,
+} from './game/survival';
+import { computeBasePower, evaluateBaseProtection } from './game/baseBuilding';
+import { ELEVATION_STEP, suggestNextBuildParts } from './game/buildSnap';
+import {
+  ANIMAL_PART_META,
+  ANIMAL_SKILLS,
+  computeRanchBonuses,
+  createInitialAnimalParts,
+  createTamedAnimal,
+  getAnimalUpgradeCost,
+  getKillPartDrops,
+  stepTamedAnimals,
+  type AnimalPartBag,
+  type AnimalPartId,
+  type AnimalRole,
+  type TamedAnimal,
+} from './game/domestication';
+import { computeGalacticNetwork, type GalacticBaseRecord } from './game/galacticMap';
+import {
+  OFF_PLANET_RIG_SPECS,
+  createOffPlanetMiningOp,
+  getMiningOpUpgradeCost,
+  getPlanetRenewableTraits,
+  stepOffPlanetMiningOps,
+  type MiningPowerMode,
+  type OffPlanetMiningOp,
+  type OffPlanetRigKind,
+} from './game/miningOps';
+import {
+  WEAPON_TIERS,
+  canAffordCost,
+  computeDamageAgainst,
+  createInitialWeapon,
+  getWeaponStatUpgradeCost,
+  getWeaponStats,
+  type CombatTargetHUD,
+  type CreatureSpec,
+  type WeaponFireMode,
+  type WeaponState,
+} from './game/combat';
+import type {
+  ActiveDrawer,
+  AtmosphereConfig,
+  DaemonState,
+  FloraAnalysis,
+  FloraConfig,
+  GamePhase,
+  InteractionPrompt,
+  LocomotionMode,
+  PlacedStructure,
+  ResourceBag,
+  ResourceId,
+  SaveData,
+  ShipStats,
+  StructureKind,
+  SurfaceNodeHUD,
+  TerrainConfig,
+  UpgradeId,
+  ViewMode,
+} from './game/types';
+
+export default function App() {
+  const initialSave = useMemo<SaveData>(() => loadSave(), []);
+  const canvasMountRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<CosmosWorldEngine | null>(null);
+  const wasm = useMemo(() => initWasmKernelSync().exports, []);
+
+  const [phase, setPhase] = useState<GamePhase>(() => {
+    if (typeof window !== 'undefined' && window.location.search.includes('autostart=1')) {
+      return 'playing';
+    }
+    return 'title';
+  });
+  const [viewMode, setViewMode] = useState<ViewMode>('orbit');
+  const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
+  const [dockHidden, setDockHidden] = useState(false);
+  const [sticksVisible, setSticksVisible] = useState(true);
+  const [muted, setMuted] = useState(false);
+
+  const [systemX, setSystemX] = useState(initialSave.systemX);
+  const [systemY, setSystemY] = useState(initialSave.systemY);
+  const [sunIndex, setSunIndex] = useState(initialSave.sunIndex);
+  const [planetIndex, setPlanetIndex] = useState(initialSave.planetIndex);
+
+  const [resources, setResources] = useState<ResourceBag>(initialSave.resources);
+  const [rawStats, setRawStats] = useState<ShipStats>(initialSave.stats);
+  const [upgrades, setUpgrades] = useState<Record<UpgradeId, number>>(initialSave.upgrades);
+  const [unlockedMatrix, setUnlockedMatrix] = useState<Set<string>>(
+    () => new Set(initialSave.unlockedMatrix)
+  );
+  const [visitedSystems, setVisitedSystems] = useState<Set<string>>(
+    () => new Set(initialSave.visitedSystems)
+  );
+  const [scannedPlanets, setScannedPlanets] = useState<Set<string>>(
+    () => new Set(initialSave.scannedPlanets)
+  );
+  const [daemons, setDaemons] = useState<DaemonState[]>(() =>
+    createInitialDaemons(initialSave.daemonsEnabled)
+  );
+  const [shipBlueprint, setShipBlueprint] = useState<string>(initialSave.shipBlueprint);
+  const [placedStructures, setPlacedStructures] = useState<PlacedStructure[]>(
+    initialSave.placedStructures ?? []
+  );
+  const [claimedGoals, setClaimedGoals] = useState<Set<string>>(
+    () => new Set(initialSave.claimedGoals ?? [])
+  );
+
+  // System 1: BIO-FORGE Survival, Weather & Crafting state
+  const [survival, setSurvival] = useState<SurvivalState>(
+    () => initialSave.survival ?? createInitialSurvival()
+  );
+  const [crafted, setCrafted] = useState<CraftedInventory>(
+    () => initialSave.crafted ?? createInitialCraftedInventory()
+  );
+  const [weather, setWeather] = useState<WeatherState>(() => createInitialWeather());
+
+  // System 2: AEGIS-COMBAT Weapon & Threat state
+  const [weapon, setWeapon] = useState<WeaponState>(
+    () => initialSave.weapon ?? createInitialWeapon()
+  );
+  const [targetCreature, setTargetCreature] = useState<CombatTargetHUD | null>(null);
+
+  // System 3: Off-Planet Mining Operations
+  const [miningOps, setMiningOps] = useState<OffPlanetMiningOp[]>(
+    () => initialSave.miningOps ?? []
+  );
+  const [tamedAnimals, setTamedAnimals] = useState<TamedAnimal[]>(
+    () => initialSave.tamedAnimals ?? []
+  );
+  const [animalParts, setAnimalParts] = useState<AnimalPartBag>(
+    () => initialSave.animalParts ?? createInitialAnimalParts()
+  );
+  const [baseRecords, setBaseRecords] = useState<GalacticBaseRecord[]>(
+    () => initialSave.baseRecords ?? []
+  );
+  const [worldDeltas, setWorldDeltas] = useState<WorldDeltaStore>(
+    () => initialSave.worldDeltas ?? createEmptyDeltaStore(GENERATOR_VERSION)
+  );
+
+  // Build & Locomotion state
+  const [buildMode, setBuildMode] = useState(false);
+  const [selectedStructureKind, setSelectedStructureKind] = useState<StructureKind>('floor_tile');
+  const [visitedCabin, setVisitedCabin] = useState(false);
+  const [usedFlight, setUsedFlight] = useState(false);
+  const [telemetry, setTelemetry] = useState<WorldTelemetry>({
+    locomotionMode: 'walk',
+    altitude: 0,
+    roomName: 'Operations Hub',
+    energy: 100,
+    inSafeZone: true,
+    sprinting: false,
+    prompt: null,
+    buildValid: false,
+    buildReason: '',
+    buildSnapped: false,
+    buildSnapLabel: '',
+    buildElevation: 0,
+    buildStoryLevel: 1,
+    buildRotationDeg: 0,
+    autoSnapEnabled: true,
+    autoLevelEnabled: true,
+    nearbyHostiles: 0,
+    playerDir: [0, 1, 0],
+  });
+
+  const [terrainOverride, setTerrainOverride] = useState<TerrainConfig | null>(
+    initialSave.terrainOverride ?? null
+  );
+  const [atmosphereOverride, setAtmosphereOverride] = useState<AtmosphereConfig | null>(
+    initialSave.atmosphereOverride ?? null
+  );
+  const [floraOverride, setFloraOverride] = useState<FloraConfig | null>(
+    initialSave.floraOverride ?? null
+  );
+  const [targetNode, setTargetNode] = useState<SurfaceNodeHUD | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const toastTimerRef = useRef<number>(0);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  // Track cabin visits for PC goal progression
+  useEffect(() => {
+    if (viewMode === 'cabin') setVisitedCabin(true);
+  }, [viewMode]);
+
+  // Derived cosmic data
+  const system = useMemo(() => getStarSystem(systemX, systemY), [systemX, systemY]);
+  const sun = useMemo(() => getSunInSystem(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
+  const planets = useMemo(() => getPlanetsForSun(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
+  const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
+  const planet = planets[safePlanetIndex] ?? planets[0];
+
+  const activeTerrain = terrainOverride ?? planet.terrain;
+  const activeAtmosphere = atmosphereOverride ?? planet.atmosphere;
+  const activeFlora = floraOverride ?? planet.flora;
+
+  const matrixBonuses = useMemo(() => aggregateMatrixBonuses(unlockedMatrix), [unlockedMatrix]);
+  const structureCounts = useMemo(() => {
+    const counts: Partial<Record<StructureKind, number>> = {};
+    placedStructures.forEach((s) => {
+      counts[s.kind] = (counts[s.kind] ?? 0) + 1;
+    });
+    return counts;
+  }, [placedStructures]);
+  const stats = useMemo(() => {
+    const base = applyShipStats(rawStats, upgrades, matrixBonuses);
+    return { ...base, cargoCapacity: base.cargoCapacity + structureCargoBonus(structureCounts) };
+  }, [rawStats, upgrades, matrixBonuses, structureCounts]);
+  const cargoUsed = useMemo(() => sumCargo(resources), [resources]);
+  const dslBlocks = useMemo(() => parseShipBlueprint(shipBlueprint).blocks, [shipBlueprint]);
+  const upgradeLevelsTotal = useMemo(
+    () => Object.values(upgrades).reduce((sum, lvl) => sum + lvl, 0),
+    [upgrades]
+  );
+  const activeDaemonsCount = useMemo(
+    () => daemons.filter((d) => d.enabled).length,
+    [daemons]
+  );
+  const weaponStats = useMemo(() => getWeaponStats(weapon), [weapon]);
+  const planetStructures = useMemo(
+    () => placedStructures.filter((s) => s.planetId === planet.id),
+    [placedStructures, planet.id]
+  );
+  const basePower = useMemo(() => computeBasePower(planetStructures), [planetStructures]);
+  const shelterReport = useMemo(
+    () =>
+      evaluateBaseProtection(
+        telemetry.playerDir ?? [0, 1, 0],
+        planetStructures,
+        56,
+        viewMode === 'cabin' || viewMode === 'orbit' || viewMode === 'atlas'
+      ),
+    [telemetry.playerDir, planetStructures, viewMode]
+  );
+
+  const buildSuggestions = useMemo(
+    () =>
+      suggestNextBuildParts(
+        telemetry.buildAimDir ?? telemetry.playerDir ?? [0, 1, 0],
+        planetStructures,
+        resources,
+        basePower.online
+      ),
+    [telemetry.buildAimDir, telemetry.playerDir, planetStructures, resources, basePower.online]
+  );
+  const renewableTraits = useMemo(() => getPlanetRenewableTraits(planet), [planet]);
+  const galacticNet = useMemo(
+    () => computeGalacticNetwork(placedStructures, baseRecords),
+    [placedStructures, baseRecords]
+  );
+  const ranchBonuses = useMemo(() => computeRanchBonuses(tamedAnimals), [tamedAnimals]);
+  const hasCustomTerrain = Boolean(terrainOverride?.sculptGrid?.some((v) => Math.abs(v) > 0.1));
+
+  // Personal Computer Goal Chain
+  const goals = useMemo(
+    () =>
+      evaluateGoals({
+        stats,
+        unlockedMatrixCount: unlockedMatrix.size,
+        placedStructuresCount: placedStructures.length,
+        upgradeLevelsTotal,
+        hasCustomTerrain,
+        visitedCabin,
+        usedFlight,
+        claimedGoals,
+      }),
+    [stats, unlockedMatrix.size, placedStructures.length, upgradeLevelsTotal, hasCustomTerrain, visitedCabin, usedFlight, claimedGoals]
+  );
+  const nextGoal = useMemo(() => getNextActiveGoal(goals, claimedGoals), [goals, claimedGoals]);
+
+  // Mirror game state to document.body.dataset.state
+  useEffect(() => {
+    document.body.dataset.state = phase;
+  }, [phase]);
+
+  // Persist save helper
+  const saveCurrentState = useCallback(
+    (silent = false) => {
+      const daemonsEnabled: Record<string, boolean> = {};
+      daemons.forEach((d) => {
+        daemonsEnabled[d.id] = d.enabled;
+      });
+      persistSave({
+        version: 1,
+        systemX,
+        systemY,
+        sunIndex,
+        planetIndex: safePlanetIndex,
+        resources,
+        stats: rawStats,
+        upgrades,
+        unlockedMatrix: Array.from(unlockedMatrix),
+        visitedSystems: Array.from(visitedSystems),
+        scannedPlanets: Array.from(scannedPlanets),
+        daemonsEnabled,
+        shipBlueprint,
+        terrainOverride,
+        atmosphereOverride,
+        floraOverride,
+        placedStructures,
+        claimedGoals: Array.from(claimedGoals),
+        survival,
+        crafted,
+        weapon,
+        miningOps,
+        tamedAnimals,
+        animalParts,
+        baseRecords,
+        generatorVersion: GENERATOR_VERSION,
+        worldDeltas,
+      });
+      if (!silent) showToast('Progress saved');
+    },
+    [
+      daemons, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats,
+      upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
+      terrainOverride, atmosphereOverride, floraOverride, placedStructures,
+      claimedGoals, survival, crafted, weapon, miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, showToast,
+    ]
+  );
+
+  // Refs for stable WebGL callbacks without tearing down Three.js renderer
+  const recordWorldDelta = useCallback(
+    (
+      coord: string,
+      kind: DeltaMutationKind,
+      id: string | number,
+      value?: string | number | boolean | Record<string, unknown>,
+      dir?: [number, number, number],
+    ) => {
+      const cc = dir ? worldDirToChunk({ x: dir[0], y: dir[1], z: dir[2] }) : { cx: 0, cy: 7, lx: 0, ly: 7 };
+      const ck = makeChunkKey(cc.cx, cc.cy, cc.lx, cc.ly);
+      const lk = makeLocalKey(kind, id);
+      setWorldDeltas((prev) => recordDelta(prev, coord, ck, lk, kind, value));
+    },
+    [],
+  );
+
+  const saveCurrentStateRef = useRef(saveCurrentState);
+  saveCurrentStateRef.current = saveCurrentState;
+  const deltaPersistReadyRef = useRef(false);
+  useEffect(() => {
+    if (!deltaPersistReadyRef.current) {
+      deltaPersistReadyRef.current = true;
+      return;
+    }
+    saveCurrentStateRef.current(true);
+  }, [worldDeltas]);
+
+  // Refs for stable WebGL callbacks without tearing down Three.js renderer
+  const callbacksStateRef = useRef({ stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry });
+  callbacksStateRef.current = { stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry };
+
+  const handleInteractPrompt = useCallback(
+    (prompt: InteractionPrompt) => {
+      if (prompt.kind === 'enter_ship') {
+        cosmosAudio.playAirlock();
+        setBuildMode(false);
+        setViewMode('cabin');
+        showToast('Entered AETHER-01 interior');
+      } else if (prompt.kind === 'exit_ship') {
+        cosmosAudio.playAirlock();
+        setViewMode('surface');
+        showToast('Exited to planet surface');
+      } else if (prompt.kind === 'computer') {
+        cosmosAudio.playClick();
+        setActiveDrawer('computer');
+      } else if (prompt.kind === 'terrain') {
+        cosmosAudio.playClick();
+        setActiveDrawer('terrainDesigner');
+      } else if (prompt.kind === 'bio_lab') {
+        cosmosAudio.playClick();
+        setActiveDrawer('agents');
+      } else if (prompt.kind === 'upgrades') {
+        cosmosAudio.playClick();
+        setActiveDrawer('upgrades');
+      } else if (prompt.kind === 'survival') {
+        cosmosAudio.playClick();
+        setActiveDrawer('survival');
+      } else if (prompt.kind === 'combat') {
+        cosmosAudio.playClick();
+        setActiveDrawer('combat');
+      } else if (prompt.kind === 'mining_ops') {
+        cosmosAudio.playClick();
+        setActiveDrawer('miningOps');
+      } else if (prompt.kind === 'bed') {
+        const isMedPod = prompt.label.toLowerCase().includes('medbay');
+        cosmosAudio.playPickup();
+        setSurvival((sv) => restAtShelter(sv, isMedPod));
+        showToast(isMedPod ? 'Medbay Pod: Full HP, rads flushed & rested' : 'Rested in Crew Bunk: Fatigue & Stamina restored');
+      } else if (prompt.kind === 'base_beacon' || prompt.kind === 'warp_gate' || prompt.kind === 'colony_nexus') {
+        cosmosAudio.playClick();
+        setActiveDrawer('baseMap');
+      }
+    },
+    [showToast]
+  );
+
+  const handlePlaceStructure = useCallback(
+    (kind: StructureKind, x: number, y: number, z: number, rotationY: number, elevation = 0) => {
+      const cur = callbacksStateRef.current;
+      if (!canAffordStructure(kind, cur.resources)) {
+        showToast('Insufficient resources to build');
+        return;
+      }
+      const bp = getStructureBlueprint(kind);
+      setResources((prev) => {
+        const next = { ...prev };
+        Object.entries(bp.cost).forEach(([resId, amt]) => {
+          next[resId as ResourceId] -= amt ?? 0;
+        });
+        return next;
+      });
+      const entry: PlacedStructure = {
+        id: `${kind}_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        planetId: cur.planet.id,
+        kind,
+        x,
+        y,
+        z,
+        rotationY,
+        elevation,
+        createdAt: Date.now(),
+      };
+      setPlacedStructures((prev) => [...prev, entry]);
+      recordWorldDelta(
+        cur.planet.id,
+        'build',
+        entry.id,
+        { kind, x: Number(x.toFixed(2)), y: Number(y.toFixed(2)), z: Number(z.toFixed(2)) },
+        cur.telemetry.playerDir,
+      );
+      // Auto-register or update planet base record for Base Map & Galactic Link Network
+      setBaseRecords((prev) => {
+        const sysKey = `${systemX}:${systemY}`;
+        const existing = prev.find((b) => b.planetId === cur.planet.id);
+        if (existing) {
+          return prev.map((b) =>
+            b.planetId === cur.planet.id
+              ? {
+                  ...b,
+                  structureCount: b.structureCount + 1,
+                  hasWarpGate: b.hasWarpGate || kind === 'warp_gate',
+                  hasSubspaceRelay: b.hasSubspaceRelay || kind === 'subspace_relay',
+                  hasStarHarvester: b.hasStarHarvester || kind === 'star_harvester',
+                  hasColonyNexus: b.hasColonyNexus || kind === 'colony_nexus',
+                  updatedAt: Date.now(),
+                }
+              : b
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `base_${cur.planet.id}`,
+            name: `${cur.planet.name} Outpost`,
+            systemKey: sysKey,
+            systemX,
+            systemY,
+            systemName: system.name,
+            sunIndex,
+            planetIndex: safePlanetIndex,
+            planetId: cur.planet.id,
+            planetName: cur.planet.name,
+            anchorDir: [x, y, z],
+            structureCount: 1,
+            hasWarpGate: kind === 'warp_gate',
+            hasSubspaceRelay: kind === 'subspace_relay',
+            hasStarHarvester: kind === 'star_harvester',
+            hasColonyNexus: kind === 'colony_nexus',
+            updatedAt: Date.now(),
+          },
+        ];
+      });
+      setRawStats((s) => ({ ...s, researchXp: s.researchXp + 8 }));
+      const elevTag = Math.abs(elevation) > 0.1 ? ` (${elevation >= 0 ? '+' : ''}${elevation.toFixed(1)}m)` : '';
+      showToast(`Built ${bp.name}${elevTag}`);
+    },
+    [showToast, systemX, systemY, system.name, sunIndex, safePlanetIndex]
+  );
+
+  // Mount Three.js world engine once
+  useEffect(() => {
+    const mount = canvasMountRef.current;
+    if (!mount) return;
+    const engine = new CosmosWorldEngine(mount, {
+      onSelectPlanet: (idx) => {
+        cosmosAudio.playClick();
+        setPlanetIndex(idx);
+        setTerrainOverride(null);
+        setAtmosphereOverride(null);
+        setFloraOverride(null);
+      },
+      onTargetNode: (node) => setTargetNode(node),
+      onTargetCreature: (target) => setTargetCreature(target),
+      onOpenCrate: () => {
+        setRawStats((s) => ({
+          ...s,
+          credits: s.credits + 28,
+          cratesLooted: (s.cratesLooted ?? 0) + 1,
+          researchXp: s.researchXp + 12,
+        }));
+        setCrafted((prev) => ({
+          ...prev,
+          medkit: (prev.medkit ?? 0) + 1,
+          ammo_pack: (prev.ammo_pack ?? 0) + 1,
+          o2_canister: (prev.o2_canister ?? 0) + 1,
+        }));
+        setSurvival((prev) => ({ ...prev, ammo: Math.min(prev.maxAmmo, prev.ammo + 18) }));
+        showToast('Crate looted · +28 cr, +Medkit, +O₂, +Ammo');
+      },
+      onWeaponFire: (ammoUsed) => {
+        setSurvival((prev) => ({ ...prev, ammo: Math.max(0, prev.ammo - ammoUsed) }));
+      },
+      onCreatureDefeated: (spec: CreatureSpec) => {
+        const partDrops = getKillPartDrops(spec);
+        setResources((prev) => ({ ...prev, [spec.lootResource]: prev[spec.lootResource] + spec.lootAmount }));
+        setAnimalParts((prev) => {
+          const next = { ...prev };
+          Object.entries(partDrops).forEach(([pid, amt]) => {
+            next[pid as AnimalPartId] = (next[pid as AnimalPartId] ?? 0) + (amt ?? 0);
+          });
+          return next;
+        });
+        setRawStats((prev) => ({
+          ...prev,
+          creaturesDefeated: (prev.creaturesDefeated ?? 0) + 1,
+          credits: prev.credits + spec.creditReward,
+          researchXp: prev.researchXp + spec.xpReward,
+        }));
+        const partTxt = Object.entries(partDrops)
+          .map(([pid, amt]) => `+${amt} ${ANIMAL_PART_META[pid as AnimalPartId].name}`)
+          .join(', ');
+        const curDef = callbacksStateRef.current;
+        recordWorldDelta(curDef.planet.id, 'kill', spec.id, spec.name, curDef.telemetry.playerDir);
+        showToast(`Defeated ${spec.name} · +${spec.lootAmount} ${spec.lootResource} · ${partTxt}`);
+      },
+      onCreatureTamed: (spec: CreatureSpec, packBonusCount = 0) => {
+        const cur = callbacksStateRef.current;
+        const pet = createTamedAnimal(spec, cur.planet.id, cur.planet.name, `${systemX}:${systemY}`);
+        setTamedAnimals((prev) => [...prev, pet]);
+        setRawStats((prev) => ({ ...prev, researchXp: prev.researchXp + spec.xpReward * 2 }));
+        recordWorldDelta(cur.planet.id, 'tame', spec.id, spec.name, cur.telemetry.playerDir);
+        if (packBonusCount > 0) {
+          showToast(`Tamed ${spec.name} + ${packBonusCount} babies! Skill: ${ANIMAL_SKILLS[pet.skillId].name}`);
+        } else if (packBonusCount === 0) {
+          showToast(`Tamed ${spec.name}! Assigned skill: ${ANIMAL_SKILLS[pet.skillId].name}`);
+        }
+      },
+      onCreatureLeadStarted: (spec: CreatureSpec, habitatName: string) => {
+        const cur = callbacksStateRef.current;
+        recordWorldDelta(cur.planet.id, 'take', spec.id, habitatName, cur.telemetry.playerDir);
+        showToast(`${spec.name} is leading you to ${habitatName}! (Tame permanently locked)`);
+      },
+      onHabitatDiscovered: (habitat) => {
+        setResources((prev) => ({
+          ...prev,
+          [habitat.protectedResource]: (prev[habitat.protectedResource] ?? 0) + habitat.lootBonus,
+        }));
+        setRawStats((prev) => ({
+          ...prev,
+          researchXp: prev.researchXp + 45,
+          credits: prev.credits + 65,
+        }));
+        showToast(`Discovered ${habitat.name}! +${habitat.lootBonus} ${habitat.protectedResource} · +65 Cr`);
+      },
+      onPlayerDamaged: (rawDmg: number, attackerName: string) => {
+        setSurvival((prev) => {
+          const reduced = computeDamageAgainst(rawDmg, 0.1, prev.defenseLevel, false);
+          let nextShield = prev.shield;
+          let nextHealth = prev.health;
+          const shieldAbsorb = Math.min(nextShield, reduced);
+          nextShield -= shieldAbsorb;
+          nextHealth = Math.max(0, nextHealth - (reduced - shieldAbsorb));
+          if (nextHealth <= 0) {
+            setViewMode('cabin');
+            showToast(`Emergency warp to AETHER-01 medbay (${attackerName})`);
+            return { ...prev, health: Math.round(prev.maxHealth * 0.65), shield: Math.round(prev.maxShield * 0.5), oxygen: 100 };
+          }
+          return { ...prev, shield: nextShield, health: nextHealth };
+        });
+      },
+      onMineTick: (_nodeId, resourceId, isDepleted) => {
+        const cur = callbacksStateRef.current;
+        const yieldRaw = wasm.calcExtractionYield(
+          2.2,
+          cur.upgrades.miningLaser,
+          cur.matrixBonuses.miningMult,
+          1.0
+        );
+        const amount = Math.max(1, Math.round(yieldRaw));
+        const free = Math.max(0, cur.stats.cargoCapacity - cur.cargoUsed);
+        if (free <= 0) {
+          showToast('Cargo hold full — build a Cargo Silo or upgrade');
+          return;
+        }
+        const gain = Math.min(amount, free);
+        cosmosAudio.playMineTick();
+        setResources((prev) => ({ ...prev, [resourceId]: prev[resourceId] + gain }));
+        if (isDepleted) {
+          cosmosAudio.playPickup();
+          setRawStats((prev) => ({
+            ...prev,
+            nodesMined: prev.nodesMined + 1,
+            credits: prev.credits + 12,
+          }));
+          recordWorldDelta(cur.planet.id, 'mine', _nodeId, resourceId, cur.telemetry.playerDir);
+          showToast(`Node depleted · +${gain} ${resourceId}`);
+        }
+      },
+      onScanFlora: () => {
+        const cur = callbacksStateRef.current;
+        const isNew = !cur.scannedPlanets.has(cur.planet.id);
+        cosmosAudio.playPickup();
+        const xpGain = Math.round((isNew ? 25 : 6) * cur.stats.scanMultiplier);
+        setRawStats((prev) => ({
+          ...prev,
+          floraScanned: prev.floraScanned + 1,
+          researchXp: prev.researchXp + xpGain,
+          credits: prev.credits + (isNew ? 20 : 4),
+        }));
+        recordWorldDelta(
+          cur.planet.id,
+          'scan',
+          cur.telemetry.chunkKey ?? '0,0:0,0',
+          cur.telemetry.causalBiomeLabel ?? cur.planet.biome,
+          cur.telemetry.playerDir,
+        );
+        if (isNew) {
+          setScannedPlanets((prev) => new Set(prev).add(cur.planet.id));
+          showToast(`New flora species logged · +${xpGain} XP`);
+        } else {
+          showToast(`Flora scan complete · +${xpGain} XP`);
+        }
+      },
+      onInteract: (p) => handleInteractPrompt(p),
+      onPlaceStructure: handlePlaceStructure,
+      onTelemetry: (t) => setTelemetry(t),
+      onLocomotionChange: (mode: LocomotionMode) => {
+        if (mode === 'fly') setUsedFlight(true);
+      },
+    });
+    engineRef.current = engine;
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [wasm, showToast, handleInteractPrompt, handlePlaceStructure]);
+
+  // Synchronize React state changes into live Three.js engine
+  useEffect(() => {
+    engineRef.current?.syncState({
+      viewMode,
+      isTitle: phase === 'title',
+      isPaused: phase === 'paused',
+      sun,
+      planets,
+      planetIndex: safePlanetIndex,
+      terrain: activeTerrain,
+      atmosphere: activeAtmosphere,
+      flora: activeFlora,
+      upgrades,
+      weapon,
+      ammo: survival.ammo,
+      resources,
+      placedStructures,
+      buildMode,
+      selectedStructureKind,
+      dslBlocks,
+      worldDeltas,
+    });
+  }, [
+    viewMode, phase, sun, planets, safePlanetIndex,
+    activeTerrain, activeAtmosphere, activeFlora, upgrades, weapon, survival.ammo,
+    resources, placedStructures, buildMode, selectedStructureKind, dslBlocks, worldDeltas,
+  ]);
+
+  // Continuous 30-Daemon + Outpost Structure scheduler loop (2Hz)
+  const daemonCtxRef = useRef({
+    speedMult: matrixBonuses.daemonSpeedMult,
+    planet,
+    resources,
+    stats,
+    cargoUsed,
+    unlockedCount: unlockedMatrix.size,
+    structureCounts,
+    saveCurrentState,
+  });
+  daemonCtxRef.current = {
+    speedMult: matrixBonuses.daemonSpeedMult,
+    planet,
+    resources,
+    stats,
+    cargoUsed,
+    unlockedCount: unlockedMatrix.size,
+    structureCounts,
+    saveCurrentState,
+  };
+
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    let tickNum = 0;
+    const id = window.setInterval(() => {
+      tickNum++;
+      const ctx = daemonCtxRef.current;
+      setDaemons((prev) => {
+        const res = stepDaemons(prev, {
+          dt: 0.5,
+          speedMult: ctx.speedMult,
+          planet: ctx.planet,
+          resources: ctx.resources,
+          stats: ctx.stats,
+          totalCargo: ctx.cargoUsed,
+          unlockedCount: ctx.unlockedCount,
+        });
+        if (Object.keys(res.resourceDeltas).length > 0) {
+          setResources((rPrev) => {
+            const next = { ...rPrev };
+            for (const [k, v] of Object.entries(res.resourceDeltas)) {
+              next[k as ResourceId] += v ?? 0;
+            }
+            return next;
+          });
+        }
+        // Passive outpost & Auto-Drill Rig extraction ticks every ~5 seconds
+        const outpostOre =
+          tickNum % 10 === 0
+            ? (ctx.structureCounts.mining_beacon ?? 0) + (ctx.structureCounts.auto_drill ?? 0) * 4
+            : 0;
+        const outpostXp = tickNum % 10 === 0 ? (ctx.structureCounts.bio_planter ?? 0) * 2 : 0;
+        const outpostHull = tickNum % 10 === 0 ? (ctx.structureCounts.hab_dome ?? 0) * 2 : 0;
+        if (outpostOre > 0) {
+          const free = Math.max(0, ctx.stats.cargoCapacity - ctx.cargoUsed);
+          if (free > 0) {
+            setResources((rPrev) => ({
+              ...rPrev,
+              [ctx.planet.primaryResource]: rPrev[ctx.planet.primaryResource] + Math.min(free, outpostOre),
+            }));
+          }
+        }
+        if (res.fuelDelta > 0 || res.hullDelta > 0 || res.xpDelta > 0 || res.creditsDelta > 0 || outpostXp > 0 || outpostHull > 0) {
+          setRawStats((sPrev) => ({
+            ...sPrev,
+            fuel: Math.min(ctx.stats.maxFuel, sPrev.fuel + res.fuelDelta),
+            hull: Math.min(ctx.stats.maxHull, sPrev.hull + res.hullDelta + outpostHull),
+            researchXp: sPrev.researchXp + res.xpDelta + outpostXp,
+            credits: sPrev.credits + res.creditsDelta,
+          }));
+        }
+        // Step off-planet autonomous mining fleet operations (boosted by Subspace Relays & Colony Nexus!)
+        if (miningOps.length > 0) {
+          setMiningOps((ops) => {
+            const stepped = stepOffPlanetMiningOps(ops, 0.5, basePower.uplinkBonus * galacticNet.subspaceBonus);
+            return stepped.ops;
+          });
+        }
+        // Step tamed animal companions resource & part production
+        if (tamedAnimals.length > 0) {
+          setTamedAnimals((prev) => stepTamedAnimals(prev, 0.5, galacticNet.subspaceBonus));
+        }
+        // Step galactic Star Harvester trace resource drain
+        if (galacticNet.harvesterRatePerSec > 0 && tickNum % 10 === 0) {
+          const amt = Math.max(1, Math.round(galacticNet.harvesterRatePerSec * 5));
+          setResources((r) => ({
+            ...r,
+            helium3: r.helium3 + amt,
+            aetherium: r.aetherium + Math.max(1, Math.floor(amt * 0.5)),
+            darkmatter: r.darkmatter + (tickNum % 30 === 0 ? 1 : 0),
+          }));
+        }
+        // Step planet weather cycle every tick
+        setWeather((wPrev) => stepWeather(wPrev, 0.5, ctx.planet.atmosphere.hazardLevel, tickNum + ctx.planet.seed));
+        // Step full 10-vital Survival + Base Shelter Protection + AEGIS daemon bonuses
+        const aegisBonus = prev.filter((d) => d.squad === 'Aegis' && d.enabled).length;
+        setSurvival((sv) => {
+          const stepped = stepSurvival(sv, {
+            dt: 0.5,
+            inSafeZone: viewMode === 'cabin' || viewMode === 'orbit' || viewMode === 'atlas' || telemetry.inSafeZone || shelterReport.isEnclosed,
+            shelterPct: shelterReport.protectionPct,
+            hasOxygenUnit: shelterReport.hasOxygenUnit,
+            hasMedPod: shelterReport.hasMedPod,
+            weather,
+            hazardLevel: ctx.planet.atmosphere.hazardLevel,
+            shieldRating: ctx.stats.shieldRating,
+            daemonBoost: aegisBonus * 0.25,
+            sprinting: telemetry.sprinting,
+            flying: telemetry.locomotionMode === 'fly',
+          });
+          return {
+            ...stepped,
+            health: Math.min(stepped.maxHealth, stepped.health + res.healthDelta),
+            shield: Math.min(stepped.maxShield, stepped.shield + res.shieldDelta),
+            oxygen: Math.min(100, stepped.oxygen + res.oxygenDelta),
+            ammo: Math.min(stepped.maxAmmo, stepped.ammo + res.ammoDelta),
+          };
+        });
+        if (res.shouldCheckpoint) ctx.saveCurrentState(true);
+        return res.daemons;
+      });
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [phase, viewMode, telemetry.inSafeZone, telemetry.sprinting, telemetry.locomotionMode, shelterReport, weather, miningOps.length, basePower.uplinkBonus]);
+
+  // Actions
+  const handleStart = useCallback(() => {
+    cosmosAudio.startAmbient();
+    cosmosAudio.playClick();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setPhase('playing');
+  }, []);
+
+  const handleJumpToSystem = useCallback(
+    (tx: number, ty: number, tSun: number) => {
+      const dist = distanceBetweenSystems(systemX, systemY, tx, ty);
+      const cost = wasm.calcWarpFuel(dist, upgrades.warpDrive, matrixBonuses.warpEfficiency);
+      if (rawStats.fuel < cost) {
+        showToast(`Need ${cost.toFixed(1)} fuel to jump`);
+        return;
+      }
+      cosmosAudio.playWarp();
+      engineRef.current?.triggerWarpEffect();
+      setSystemX(tx);
+      setSystemY(ty);
+      setSunIndex(tSun);
+      setPlanetIndex(0);
+      setTerrainOverride(null);
+      setAtmosphereOverride(null);
+      setFloraOverride(null);
+      setBuildMode(false);
+      setViewMode('orbit');
+      setActiveDrawer(null);
+      const key = `${tx}:${ty}`;
+      setVisitedSystems((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        setRawStats((s) => ({
+          ...s,
+          fuel: Math.max(0, s.fuel - cost),
+          systemsVisited: next.size,
+        }));
+        return next;
+      });
+      showToast(`Warped to (${tx}, ${ty})`);
+    },
+    [systemX, systemY, wasm, upgrades.warpDrive, matrixBonuses.warpEfficiency, rawStats.fuel, showToast]
+  );
+
+  const handleLandPlanet = useCallback((idx: number) => {
+    cosmosAudio.playClick();
+    setPlanetIndex(idx);
+    setTerrainOverride(null);
+    setAtmosphereOverride(null);
+    setFloraOverride(null);
+    setBuildMode(false);
+    setViewMode('surface');
+    setActiveDrawer(null);
+    setRawStats((s) => ({ ...s, planetsLanded: s.planetsLanded + 1 }));
+  }, []);
+
+  const handleUpgrade = useCallback(
+    (id: UpgradeId) => {
+      const spec = UPGRADE_SPECS.find((s) => s.id === id);
+      if (!spec) return;
+      const lvl = upgrades[id] ?? 0;
+      if (!canAffordUpgrade(spec, lvl, resources)) return;
+      const cost = spec.costsByLevel[lvl];
+      cosmosAudio.playCraft();
+      setResources((prev) => {
+        const next = { ...prev };
+        Object.entries(cost).forEach(([k, v]) => {
+          next[k as ResourceId] -= v ?? 0;
+        });
+        return next;
+      });
+      setUpgrades((prev) => ({ ...prev, [id]: lvl + 1 }));
+      showToast(`${spec.name} upgraded to Tier ${lvl + 1}`);
+    },
+    [upgrades, resources, showToast]
+  );
+
+  const handleUnlockMatrixCell = useCallback(
+    (row: number, col: number) => {
+      if (getCellStatus(row, col, unlockedMatrix, stats, resources) !== 'available') return;
+      const cell = getMatrixCell(row, col);
+      cosmosAudio.playCraft();
+      setResources((prev) => {
+        const next = { ...prev };
+        Object.entries(cell.cost).forEach(([k, v]) => {
+          next[k as ResourceId] -= v ?? 0;
+        });
+        return next;
+      });
+      setUnlockedMatrix((prev) => new Set(prev).add(cellId(row, col)));
+      if (cell.bonusType === 'credits') {
+        setRawStats((s) => ({ ...s, credits: s.credits + cell.bonusValue }));
+      }
+      showToast(`Unlocked ${cell.name}`);
+    },
+    [unlockedMatrix, stats, resources, showToast]
+  );
+
+  const handleApplyFloraPreset = useCallback(
+    (analysis: FloraAnalysis) => {
+      cosmosAudio.playCraft();
+      setTerrainOverride((prev) => ({ ...(prev ?? planet.terrain), ...analysis.suggestedTerrain }));
+      setAtmosphereOverride((prev) => ({ ...(prev ?? planet.atmosphere), ...analysis.suggestedAtmosphere }));
+      setFloraOverride((prev) => ({ ...(prev ?? planet.flora), ...analysis.suggestedFlora }));
+      setViewMode('surface');
+      setActiveDrawer(null);
+      showToast(`Applied FLORA preset: ${analysis.speciesName}`);
+    },
+    [planet, showToast]
+  );
+
+  const handleClaimGoal = useCallback(
+    (goal: MissionGoal) => {
+      if (claimedGoals.has(goal.id) || goal.current < goal.target) return;
+      cosmosAudio.playCraft();
+      setClaimedGoals((prev) => new Set(prev).add(goal.id));
+      setRawStats((s) => ({
+        ...s,
+        credits: s.credits + goal.rewardCredits,
+        researchXp: s.researchXp + goal.rewardXp,
+      }));
+      if (goal.rewardResources) {
+        setResources((prev) => {
+          const next = { ...prev };
+          Object.entries(goal.rewardResources!).forEach(([k, v]) => {
+            next[k as ResourceId] += v ?? 0;
+          });
+          return next;
+        });
+      }
+      showToast(`Goal complete · +${goal.rewardCredits} credits · +${goal.rewardXp} XP`);
+    },
+    [claimedGoals, showToast]
+  );
+
+  const handleGoalAction = useCallback(
+    (action: GoalActionType) => {
+      cosmosAudio.playClick();
+      if (action === 'open_surface') {
+        setViewMode('surface');
+        setActiveDrawer(null);
+      } else if (action === 'open_cabin') {
+        cosmosAudio.playAirlock();
+        setViewMode('cabin');
+        setActiveDrawer(null);
+      } else if (action === 'open_atlas') {
+        setViewMode('atlas');
+        setActiveDrawer(null);
+      } else if (action === 'open_terrain_designer') {
+        setActiveDrawer('terrainDesigner');
+      } else if (action === 'open_upgrades') {
+        setActiveDrawer('upgrades');
+      } else if (action === 'open_matrix') {
+        setActiveDrawer('matrix');
+      } else if (action === 'open_agents') {
+        setActiveDrawer('agents');
+      } else if (action === 'enter_build_mode') {
+        setViewMode('surface');
+        setBuildMode(true);
+        setActiveDrawer(null);
+      } else if (action === 'toggle_flight') {
+        setViewMode('surface');
+        setActiveDrawer(null);
+        window.setTimeout(() => engineRef.current?.setLocomotionMode('fly'), 60);
+      }
+    },
+    []
+  );
+
+  const handleReset = useCallback(() => {
+    clearSave();
+    const def = createDefaultSave();
+    setSystemX(def.systemX);
+    setSystemY(def.systemY);
+    setSunIndex(def.sunIndex);
+    setPlanetIndex(def.planetIndex);
+    setResources(def.resources);
+    setRawStats(def.stats);
+    setUpgrades(def.upgrades);
+    setUnlockedMatrix(new Set());
+    setVisitedSystems(new Set(def.visitedSystems));
+    setScannedPlanets(new Set());
+    setDaemons(createInitialDaemons());
+    setShipBlueprint(def.shipBlueprint);
+    setPlacedStructures([]);
+    setClaimedGoals(new Set());
+    setBuildMode(false);
+    setVisitedCabin(false);
+    setUsedFlight(false);
+    setTerrainOverride(null);
+    setAtmosphereOverride(null);
+    setFloraOverride(null);
+    setSurvival(createInitialSurvival());
+    setCrafted(createInitialCraftedInventory());
+    setWeather(createInitialWeather());
+    setWeapon(createInitialWeapon());
+    setMiningOps([]);
+    setWorldDeltas(createEmptyDeltaStore(GENERATOR_VERSION));
+    setTargetCreature(null);
+    setActiveDrawer(null);
+    setViewMode('orbit');
+    setPhase('playing');
+    showToast('Expedition reset');
+  }, [showToast]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (phase === 'title') {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          handleStart();
+        }
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (activeDrawer) {
+          setActiveDrawer(null);
+        } else if (buildMode) {
+          setBuildMode(false);
+        } else {
+          setPhase((p) => (p === 'paused' ? 'playing' : 'paused'));
+        }
+        return;
+      }
+      if (e.code === 'KeyP') {
+        setPhase((p) => (p === 'paused' ? 'playing' : 'paused'));
+      } else if (e.code === 'KeyM') {
+        setMuted(cosmosAudio.toggleMute());
+      } else if (e.code === 'KeyH') {
+        setDockHidden((d) => !d);
+      } else if (e.code === 'KeyG' && !buildMode) {
+        setSticksVisible((v) => !v);
+      } else if (phase === 'playing') {
+        if (e.code === 'Digit1') { setBuildMode(false); setViewMode('atlas'); }
+        else if (e.code === 'Digit2') { setBuildMode(false); setViewMode('orbit'); }
+        else if (e.code === 'Digit3') setViewMode('surface');
+        else if (e.code === 'Digit4') { setBuildMode(false); setViewMode('cabin'); }
+        else if (e.code === 'KeyB' && viewMode === 'surface') setBuildMode((b) => !b);
+        else if (e.code === 'KeyT' && !targetCreature) setActiveDrawer((d) => (d === 'terrainDesigner' ? null : 'terrainDesigner'));
+        else if (e.code === 'Tab') {
+          e.preventDefault();
+          setActiveDrawer((d) => (d === 'computer' ? null : 'computer'));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [phase, activeDrawer, buildMode, viewMode, targetCreature, handleStart]);
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#05080f]">
+      {/* Isolated WebGL Three.js Canvas Mount */}
+      <div
+        ref={canvasMountRef}
+        data-testid="cosmos-canvas"
+        className="fixed inset-0 w-full h-full"
+      />
+
+      {/* Title Screen overlay */}
+      {phase === 'title' && <TitleScreen onStart={handleStart} />}
+
+      {/* Infinite-scale 1px = 1 star system Atlas canvas */}
+      {phase !== 'title' && viewMode === 'atlas' && (
+        <AtlasView
+          systemX={systemX}
+          systemY={systemY}
+          sunIndex={sunIndex}
+          planets={planets}
+          planetIndex={safePlanetIndex}
+          fuel={stats.fuel}
+          warpRange={stats.warpRange}
+          warpEfficiency={matrixBonuses.warpEfficiency}
+          onJumpToSystem={handleJumpToSystem}
+          onSelectSun={(idx) => {
+            cosmosAudio.playClick();
+            setSunIndex(idx);
+            setPlanetIndex(0);
+            setTerrainOverride(null);
+            setAtmosphereOverride(null);
+            setFloraOverride(null);
+          }}
+          onSelectPlanet={(idx) => {
+            cosmosAudio.playClick();
+            setPlanetIndex(idx);
+          }}
+          onEnterOrbit={() => setViewMode('orbit')}
+          onLandPlanet={handleLandPlanet}
+          worldDeltas={worldDeltas}
+        />
+      )}
+
+      {/* Dual Thumbstick & Full-Range Bobble Controls */}
+      {phase === 'playing' && sticksVisible && !activeDrawer && (
+        <DualThumbstickControls
+          viewMode={viewMode}
+          locomotionMode={telemetry.locomotionMode}
+          buildMode={buildMode}
+          energy={telemetry.energy}
+          ammo={survival.ammo}
+          prompt={telemetry.prompt}
+          targetCreature={targetCreature}
+          targetNode={targetNode}
+          tameProgress={telemetry.tameProgress ?? 0}
+          onMoveStick={(x, y) => engineRef.current?.setMoveVector(x, y)}
+          onLookStick={(x, y) => engineRef.current?.setLookVector(x, y)}
+          onActionHeld={(action, held) => engineRef.current?.setActionHeld(action, held)}
+          onJump={() => engineRef.current?.jumpOnce()}
+          onFire={() => engineRef.current?.fireWeaponOnce()}
+          onToggleFlight={() => engineRef.current?.toggleFlightMode()}
+          onScan={() => engineRef.current?.triggerScanAction()}
+          onToggleBuild={() => setBuildMode((b) => !b)}
+          onPlaceBuild={() => engineRef.current?.tryPlaceStructure()}
+          onInteract={() => engineRef.current?.triggerInteract()}
+          onTakeCreature={() => engineRef.current?.triggerTakeCreature()}
+          onOpenPc={() => setActiveDrawer('computer')}
+        />
+      )}
+
+      {/* Playing HUD Shell */}
+      {phase !== 'title' && (
+        <HudShell
+          system={system}
+          sun={sun}
+          planet={planet}
+          viewMode={viewMode}
+          activeDrawer={activeDrawer}
+          dockHidden={dockHidden}
+          sticksVisible={sticksVisible}
+          muted={muted}
+          stats={stats}
+          resources={resources}
+          cargoUsed={cargoUsed}
+          unlockedCount={unlockedMatrix.size}
+          targetNode={targetNode}
+          targetCreature={targetCreature}
+          survival={survival}
+          weather={weather}
+          shelter={shelterReport}
+          isRenewablePlanet={renewableTraits.isRenewable}
+          weaponAttackLevel={weaponStats.attackLevel}
+          nearbyHostiles={telemetry.nearbyHostiles}
+          locomotionMode={telemetry.locomotionMode}
+          altitude={telemetry.altitude}
+          roomName={telemetry.roomName}
+          prompt={telemetry.prompt}
+          buildMode={buildMode}
+          selectedStructureKind={selectedStructureKind}
+          buildValid={telemetry.buildValid}
+          buildReason={telemetry.buildReason}
+          buildSnapped={telemetry.buildSnapped}
+          buildElevation={telemetry.buildElevation}
+          buildStoryLevel={telemetry.buildStoryLevel}
+          buildRotationDeg={telemetry.buildRotationDeg}
+          autoSnapEnabled={telemetry.autoSnapEnabled}
+          autoLevelEnabled={telemetry.autoLevelEnabled}
+          buildSuggestions={buildSuggestions}
+          nextGoal={nextGoal}
+          toast={toast}
+          onChangeView={(v) => {
+            if (v === 'cabin' && viewMode !== 'cabin') cosmosAudio.playAirlock();
+            else cosmosAudio.playClick();
+            if (v !== 'surface') {
+              setBuildMode(false);
+              setTargetNode(null);
+            }
+            setViewMode(v);
+          }}
+          onToggleDrawer={(d) => {
+            cosmosAudio.playClick();
+            setActiveDrawer((prev) => (prev === d ? null : d));
+          }}
+          onToggleDock={() => setDockHidden((h) => !h)}
+          onToggleSticks={() => setSticksVisible((s) => !s)}
+          onToggleBuildMode={() => setBuildMode((b) => !b)}
+          onSelectStructure={(k) => setSelectedStructureKind(k)}
+          onRotateBuild={() => engineRef.current?.rotateBuildGhost()}
+          onAdjustElevation={(delta) => engineRef.current?.adjustBuildElevation(delta)}
+          onResetElevation={() => engineRef.current?.resetBuildElevation()}
+          onToggleAutoSnap={() => engineRef.current?.toggleAutoSnap()}
+          onToggleAutoLevel={() => engineRef.current?.toggleAutoLevel()}
+          onAutoPlaceNext={(preferredKind) => {
+            const placed = engineRef.current?.triggerAutoPlaceNext(preferredKind);
+            if (!placed) showToast('No affordable open socket nearby');
+            else showToast(`Auto-locked: ${placed}`);
+          }}
+          elevationStep={ELEVATION_STEP}
+          tameProgress={telemetry.tameProgress}
+          tameTargetName={telemetry.tameTargetName}
+          tameTargetDuration={telemetry.tameTargetDuration}
+          tameLaserActive={telemetry.tameLaserActive}
+          tameLaserTargetName={telemetry.tameLaserTargetName}
+          tameLaserDistM={telemetry.tameLaserDistM}
+          minimapData={telemetry.minimapData}
+          noiseDb={telemetry.noiseDb}
+          acousticLabel={telemetry.acousticLabel}
+          acousticMultiplier={telemetry.acousticMultiplier}
+          zoneLabel={telemetry.zoneLabel}
+          slopeDeg={telemetry.slopeDeg}
+          scalable={telemetry.scalable}
+          inDeepWater={telemetry.inDeepWater}
+          traversabilityLabel={telemetry.traversabilityLabel}
+          nearestHabitatName={telemetry.nearestHabitatName}
+          nearestHabitatDist={telemetry.nearestHabitatDist}
+          nearestHabitatKind={telemetry.nearestHabitatKind}
+          activeGuideHabitatName={telemetry.activeGuideHabitatName}
+          scannerPulseActive={telemetry.scannerPulseActive}
+          chunkKey={telemetry.chunkKey}
+          causalBiomeLabel={telemetry.causalBiomeLabel}
+          moisturePct={telemetry.moisturePct}
+          rainShadowPct={telemetry.rainShadowPct}
+          isRiver={telemetry.isRiver}
+          isLake={telemetry.isLake}
+          deltaCount={countSectorDeltas(worldDeltas, planet.id)}
+          generatorVersion={GENERATOR_VERSION}
+          onInteract={() => engineRef.current?.triggerInteract()}
+          onToggleMute={() => setMuted(cosmosAudio.toggleMute())}
+          onPause={() => setPhase('paused')}
+          onSave={() => saveCurrentState(false)}
+          onScan={() => engineRef.current?.triggerScanAction()}
+        />
+      )}
+
+      {/* Active Drawers / Modals */}
+      {phase === 'playing' && activeDrawer === 'computer' && (
+        <PersonalComputerModal
+          system={system}
+          sun={sun}
+          planets={planets}
+          planetIndex={safePlanetIndex}
+          stats={stats}
+          upgradesLevel={upgradeLevelsTotal}
+          unlockedMatrixCount={unlockedMatrix.size}
+          placedStructuresCount={placedStructures.length}
+          activeDaemonsCount={activeDaemonsCount}
+          warpEfficiency={matrixBonuses.warpEfficiency}
+          warpDriveLevel={upgrades.warpDrive}
+          goals={goals}
+          claimedGoals={claimedGoals}
+          onClaimGoal={handleClaimGoal}
+          onGoalAction={handleGoalAction}
+          onJumpToSystem={handleJumpToSystem}
+          onLandPlanet={handleLandPlanet}
+          onChangeView={setViewMode}
+          onOpenDrawer={(d) => setActiveDrawer(d)}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'terrainDesigner' && (
+        <TerrainDesignerModal
+          planetName={planet.name}
+          terrain={activeTerrain}
+          atmosphere={activeAtmosphere}
+          flora={activeFlora}
+          onChangeTerrain={(t) => setTerrainOverride(t)}
+          onChangeAtmosphere={(a) => setAtmosphereOverride(a)}
+          onChangeFlora={(f) => setFloraOverride(f)}
+          onInspectSurface={() => {
+            setViewMode('surface');
+            setActiveDrawer(null);
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'survival' && (
+        <SurvivalCraftingModal
+          survival={survival}
+          crafted={crafted}
+          resources={resources}
+          inSafeZone={viewMode === 'cabin' || viewMode === 'orbit' || telemetry.inSafeZone || shelterReport.isEnclosed}
+          planetHazard={activeAtmosphere.hazardLevel}
+          weather={weather}
+          shelter={shelterReport}
+          causalEcology={(() => {
+            const pDir = telemetry.playerDir ?? [0, 1, 0];
+            const cc = worldDirToChunk({ x: pDir[0], y: pDir[1], z: pDir[2] });
+            const chunk = deriveLocalChunk(planet, cc.cx, cc.cy, cc.lx, cc.ly, sun.temperatureK);
+            return {
+              chunkKey: telemetry.chunkKey ?? chunk.chunkKey,
+              causalBiomeLabel: telemetry.causalBiomeLabel ?? chunk.causalBiomeLabel,
+              biomeReason: telemetry.biomeReason ?? chunk.biomeReason,
+              moisturePct: telemetry.moisturePct ?? Math.round(chunk.moisture * 100),
+              rainShadowPct: telemetry.rainShadowPct ?? Math.round(chunk.rainShadow * 100),
+              isRiver: telemetry.isRiver ?? chunk.isRiver,
+              isLake: telemetry.isLake ?? chunk.isLake,
+              floraLabel: telemetry.floraLabel ?? chunk.flora.label,
+              floraStyle: telemetry.floraStyle ?? chunk.flora.style,
+              floraReason: telemetry.floraReason ?? chunk.flora.reason,
+              floraArmored: telemetry.floraArmored ?? chunk.flora.armored,
+              floraCrystalline: telemetry.floraCrystalline ?? chunk.flora.crystalline,
+              calorieDensity: telemetry.calorieDensity ?? chunk.flora.calorieDensity,
+              faunaSummary: telemetry.faunaSummary ?? chunk.fauna.summary,
+              habitatTags: telemetry.habitatTags ?? chunk.habitatTags,
+              deltaCount: countSectorDeltas(worldDeltas, planet.id),
+              generatorVersion: GENERATOR_VERSION,
+            };
+          })()}
+          onRest={() => {
+            cosmosAudio.playPickup();
+            setSurvival((sv) => restAtShelter(sv, shelterReport.hasMedPod || viewMode === 'cabin'));
+            showToast('Rested & recovered inside shelter');
+          }}
+          onCraft={(recipe: CraftingRecipe) => {
+            if (!canCraftRecipe(recipe, resources, crafted)) return;
+            cosmosAudio.playCraft();
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(recipe.cost).forEach(([k, v]) => { next[k as ResourceId] -= v ?? 0; });
+              return next;
+            });
+            setCrafted((prev) => {
+              const next = { ...prev };
+              Object.entries(recipe.craftedCost ?? {}).forEach(([k, v]) => {
+                next[k as CraftedItemId] = Math.max(0, (next[k as CraftedItemId] ?? 0) - (v ?? 0));
+              });
+              next[recipe.id] = (next[recipe.id] ?? 0) + 1;
+              return next;
+            });
+            showToast(`Crafted ${recipe.name}`);
+          }}
+          onUseItem={(id: CraftedItemId) => {
+            if ((crafted[id] ?? 0) <= 0) return;
+            const res = applyCraftedItem(id, survival);
+            cosmosAudio.playPickup();
+            setCrafted((prev) => ({ ...prev, [id]: Math.max(0, (prev[id] ?? 0) - 1) }));
+            setSurvival(res.survival);
+            if (res.hullDelta > 0 || res.fuelDelta > 0) {
+              setRawStats((s) => ({
+                ...s,
+                hull: Math.min(stats.maxHull, s.hull + res.hullDelta),
+                fuel: Math.min(stats.maxFuel, s.fuel + res.fuelDelta),
+              }));
+            }
+            showToast(res.message);
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'combat' && (
+        <CombatWeaponModal
+          planet={planet}
+          weapon={weapon}
+          survival={survival}
+          resources={resources}
+          creaturesDefeated={rawStats.creaturesDefeated ?? 0}
+          onChangeWeaponMode={(mode: WeaponFireMode) => setWeapon((prev) => ({ ...prev, mode }))}
+          onUpgradeWeaponTier={() => {
+            if (weapon.tier >= WEAPON_TIERS.length) return;
+            const nextTier = WEAPON_TIERS[weapon.tier];
+            if (!canAffordCost(nextTier.cost, resources)) return;
+            cosmosAudio.playCraft();
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(nextTier.cost).forEach(([k, v]) => { next[k as ResourceId] -= v ?? 0; });
+              return next;
+            });
+            setWeapon((prev) => ({ ...prev, tier: nextTier.tier }));
+            showToast(`Upgraded weapon to ${nextTier.name}`);
+          }}
+          onUpgradeWeaponStat={(stat) => {
+            const key = stat === 'damage' ? 'damageLevel' : stat === 'fireRate' ? 'fireRateLevel' : 'critLevel';
+            const lvl = weapon[key];
+            if (lvl >= 5) return;
+            const cost = getWeaponStatUpgradeCost(stat, lvl);
+            if (!canAffordCost(cost, resources)) return;
+            cosmosAudio.playCraft();
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(cost).forEach(([k, v]) => { next[k as ResourceId] -= v ?? 0; });
+              return next;
+            });
+            setWeapon((prev) => ({ ...prev, [key]: lvl + 1 }));
+            showToast(`Weapon ${stat} upgraded to Lv.${lvl + 1}`);
+          }}
+          onBuildTurret={() => {
+            setSelectedStructureKind('defense_turret');
+            setViewMode('surface');
+            setBuildMode(true);
+            setActiveDrawer(null);
+            showToast('AEGIS Turret ready to place');
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'miningOps' && (
+        <MiningOpsModal
+          currentPlanet={planet}
+          planets={planets}
+          placedStructures={placedStructures}
+          miningOps={miningOps}
+          resources={resources}
+          powerGenerated={basePower.generated}
+          powerConsumed={basePower.consumed}
+          uplinkBonus={basePower.uplinkBonus}
+          cargoFree={Math.max(0, stats.cargoCapacity - cargoUsed)}
+          onDeploySurfaceRig={(kind) => {
+            setSelectedStructureKind(kind);
+            setViewMode('surface');
+            setBuildMode(true);
+            setActiveDrawer(null);
+            showToast(`Ready to place ${getStructureBlueprint(kind).name}`);
+          }}
+          onDeployOffPlanetOp={(targetPlanet, kind: OffPlanetRigKind) => {
+            const spec = OFF_PLANET_RIG_SPECS[kind];
+            if (!canAffordCost(spec.cost, resources)) return;
+            cosmosAudio.playCraft();
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(spec.cost).forEach(([k, v]) => { next[k as ResourceId] -= v ?? 0; });
+              return next;
+            });
+            const op = createOffPlanetMiningOp(targetPlanet, kind);
+            setMiningOps((prev) => [...prev, op]);
+            showToast(`Deployed ${spec.name} at ${targetPlanet.name}`);
+          }}
+          onCollectOp={(opId) => {
+            const op = miningOps.find((o) => o.id === opId);
+            if (!op) return;
+            const free = Math.max(0, stats.cargoCapacity - cargoUsed);
+            const take = Math.min(Math.floor(op.buffer), free);
+            if (take <= 0) return;
+            cosmosAudio.playPickup();
+            setResources((prev) => ({ ...prev, [op.resourceId]: prev[op.resourceId] + take }));
+            setMiningOps((prev) => prev.map((o) => (o.id === opId ? { ...o, buffer: Math.max(0, o.buffer - take) } : o)));
+            showToast(`Collected +${take} ${op.resourceId} from ${op.planetName}`);
+          }}
+          onCollectAll={() => {
+            let remainingFree = Math.max(0, stats.cargoCapacity - cargoUsed);
+            if (remainingFree <= 0) return;
+            const gained: Partial<ResourceBag> = {};
+            const nextOps = miningOps.map((op) => {
+              const avail = Math.floor(op.buffer);
+              const take = Math.min(avail, remainingFree);
+              if (take <= 0) return op;
+              remainingFree -= take;
+              gained[op.resourceId] = (gained[op.resourceId] ?? 0) + take;
+              return { ...op, buffer: Math.max(0, op.buffer - take) };
+            });
+            if (Object.keys(gained).length === 0) return;
+            cosmosAudio.playPickup();
+            setMiningOps(nextOps);
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(gained).forEach(([k, v]) => { next[k as ResourceId] += v ?? 0; });
+              return next;
+            });
+            showToast('Collected off-planet mining fleet ore');
+          }}
+          onUpgradeOp={(opId) => {
+            const op = miningOps.find((o) => o.id === opId);
+            if (!op || op.tier >= 5) return;
+            const cost = getMiningOpUpgradeCost(op);
+            if (!canAffordCost(cost, resources)) return;
+            cosmosAudio.playCraft();
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(cost).forEach(([k, v]) => { next[k as ResourceId] -= v ?? 0; });
+              return next;
+            });
+            setMiningOps((prev) => prev.map((o) => (o.id === opId ? { ...o, tier: o.tier + 1, maxBuffer: o.maxBuffer + 80 } : o)));
+            showToast(`${op.planetName} rig upgraded to Tier ${op.tier + 1}`);
+          }}
+          onSetOpPowerMode={(opId, mode: MiningPowerMode) => {
+            setMiningOps((prev) => prev.map((o) => (o.id === opId ? { ...o, powerMode: mode } : o)));
+          }}
+          onToggleOpActive={(opId) => {
+            setMiningOps((prev) => prev.map((o) => (o.id === opId ? { ...o, active: !o.active } : o)));
+          }}
+          onRemoveOp={(opId) => {
+            setMiningOps((prev) => prev.filter((o) => o.id !== opId));
+            showToast('Mining operation decommissioned');
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'ranch' && (
+        <RanchDomesticationModal
+          animals={tamedAnimals}
+          animalParts={animalParts}
+          credits={rawStats.credits}
+          subspaceBonus={galacticNet.subspaceBonus}
+          onSetRole={(animalId, role: AnimalRole) => {
+            setTamedAnimals((prev) => prev.map((a) => (a.id === animalId ? { ...a, role } : a)));
+          }}
+          onCollectAnimal={(animalId) => {
+            const a = tamedAnimals.find((x) => x.id === animalId);
+            if (!a) return;
+            const resAmt = Math.floor(a.resourceBuffer);
+            const partAmt = Math.floor(a.partBuffer);
+            const skill = ANIMAL_SKILLS[a.skillId];
+            if (resAmt > 0) {
+              setResources((prev) => ({ ...prev, [skill.primaryResource]: prev[skill.primaryResource] + resAmt }));
+            }
+            if (partAmt > 0) {
+              setAnimalParts((prev) => ({ ...prev, [skill.primaryPart]: (prev[skill.primaryPart] ?? 0) + partAmt }));
+            }
+            setTamedAnimals((prev) =>
+              prev.map((x) =>
+                x.id === animalId
+                  ? { ...x, resourceBuffer: x.resourceBuffer - resAmt, partBuffer: x.partBuffer - partAmt }
+                  : x
+              )
+            );
+            cosmosAudio.playPickup();
+            showToast(`Collected ${resAmt} ${skill.primaryResource} & ${partAmt} ${ANIMAL_PART_META[skill.primaryPart].name}`);
+          }}
+          onCollectAll={() => {
+            const addRes: Partial<Record<ResourceId, number>> = {};
+            const addParts: Partial<Record<AnimalPartId, number>> = {};
+            for (const a of tamedAnimals) {
+              const rAmt = Math.floor(a.resourceBuffer);
+              const pAmt = Math.floor(a.partBuffer);
+              const sk = ANIMAL_SKILLS[a.skillId];
+              if (rAmt > 0) addRes[sk.primaryResource] = (addRes[sk.primaryResource] ?? 0) + rAmt;
+              if (pAmt > 0) addParts[sk.primaryPart] = (addParts[sk.primaryPart] ?? 0) + pAmt;
+            }
+            setResources((prev) => {
+              const next = { ...prev };
+              Object.entries(addRes).forEach(([k, v]) => {
+                next[k as ResourceId] += v ?? 0;
+              });
+              return next;
+            });
+            setAnimalParts((prev) => {
+              const next = { ...prev };
+              Object.entries(addParts).forEach(([k, v]) => {
+                next[k as AnimalPartId] = (next[k as AnimalPartId] ?? 0) + (v ?? 0);
+              });
+              return next;
+            });
+            setTamedAnimals((prev) =>
+              prev.map((a) => ({
+                ...a,
+                resourceBuffer: a.resourceBuffer - Math.floor(a.resourceBuffer),
+                partBuffer: a.partBuffer - Math.floor(a.partBuffer),
+              }))
+            );
+            cosmosAudio.playPickup();
+            showToast(`Collected all produce (${ranchBonuses.totalPendingResources} ore · ${ranchBonuses.totalPendingParts} parts)`);
+          }}
+          onUpgradeAnimal={(animalId) => {
+            const a = tamedAnimals.find((x) => x.id === animalId);
+            if (!a || a.level >= 5) return;
+            const upg = getAnimalUpgradeCost(a);
+            if (rawStats.credits < upg.credits || (animalParts[upg.partId] ?? 0) < upg.parts) return;
+            setRawStats((s) => ({ ...s, credits: s.credits - upg.credits }));
+            setAnimalParts((p) => ({ ...p, [upg.partId]: p[upg.partId] - upg.parts }));
+            setTamedAnimals((prev) =>
+              prev.map((x) => (x.id === animalId ? { ...x, level: x.level + 1, hopperCap: x.hopperCap + 25 } : x))
+            );
+            cosmosAudio.playBuildPlace();
+            showToast(`${a.name} upgraded to Lv.${a.level + 1}!`);
+          }}
+          onReleaseAnimal={(animalId) => {
+            setTamedAnimals((prev) => prev.filter((x) => x.id !== animalId));
+            showToast('Companion released into the wild');
+          }}
+          onSellParts={(partId) => {
+            const qty = animalParts[partId] ?? 0;
+            if (qty <= 0) return;
+            const val = qty * ANIMAL_PART_META[partId].value;
+            setAnimalParts((prev) => ({ ...prev, [partId]: 0 }));
+            setRawStats((s) => ({ ...s, credits: s.credits + val }));
+            cosmosAudio.playPickup();
+            showToast(`Sold ${qty} ${ANIMAL_PART_META[partId].name} for ${val} cr`);
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'baseMap' && (
+        <BaseMapModal
+          system={system}
+          planet={planet}
+          planetStructures={planetStructures}
+          allStructures={placedStructures}
+          baseRecords={baseRecords}
+          playerDir={telemetry.playerDir ?? [0, 1, 0]}
+          onTeleportToDir={(dir, label) => {
+            setViewMode('surface');
+            setActiveDrawer(null);
+            engineRef.current?.teleportToPlanetDir(dir);
+            showToast(`Fast-traveled to ${label}`);
+          }}
+          onWarpToBase={(rec) => {
+            setSystemX(rec.systemX);
+            setSystemY(rec.systemY);
+            setSunIndex(rec.sunIndex);
+            setPlanetIndex(rec.planetIndex);
+            setViewMode('surface');
+            setActiveDrawer(null);
+            engineRef.current?.triggerWarpEffect();
+            engineRef.current?.teleportToPlanetDir(rec.anchorDir);
+            showToast(`Warp-linked to ${rec.planetName} (${rec.systemName})`);
+          }}
+          onStartBuildKind={(kind) => {
+            setViewMode('surface');
+            setSelectedStructureKind(kind);
+            setBuildMode(true);
+            setActiveDrawer(null);
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'monsterStudio' && (
+        <MonsterStudioModal
+          planet={planet}
+          onClose={() => setActiveDrawer(null)}
+          onNotify={showToast}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'generators' && (
+        <GeneratorsDrawer
+          terrain={activeTerrain}
+          atmosphere={activeAtmosphere}
+          flora={activeFlora}
+          onChangeTerrain={(t) => setTerrainOverride(t)}
+          onChangeAtmosphere={(a) => setAtmosphereOverride(a)}
+          onChangeFlora={(f) => setFloraOverride(f)}
+          onSwitchToSurface={() => {
+            setViewMode('surface');
+            setActiveDrawer(null);
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'upgrades' && (
+        <UpgradesDrawer
+          resources={resources}
+          upgrades={upgrades}
+          stats={stats}
+          onUpgrade={handleUpgrade}
+          onRefuelWithCredits={() => {
+            if (rawStats.credits < 25) return;
+            cosmosAudio.playPickup();
+            setRawStats((s) => ({
+              ...s,
+              credits: s.credits - 25,
+              fuel: Math.min(stats.maxFuel, s.fuel + 40),
+            }));
+            showToast('Synthesized +40 fuel');
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'matrix' && (
+        <MatrixModal
+          unlocked={unlockedMatrix}
+          resources={resources}
+          stats={stats}
+          onUnlockCell={handleUnlockMatrixCell}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'agents' && (
+        <AgentsDrawer
+          systemX={systemX}
+          systemY={systemY}
+          sunIndex={sunIndex}
+          planet={planet}
+          terrain={activeTerrain}
+          atmosphere={activeAtmosphere}
+          flora={activeFlora}
+          resources={resources}
+          stats={stats}
+          unlockedCount={unlockedMatrix.size}
+          onPlotCourse={handleJumpToSystem}
+          onApplyFloraPreset={handleApplyFloraPreset}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'daemons' && (
+        <DaemonsDrawer
+          daemons={daemons}
+          onToggleDaemon={(id) =>
+            setDaemons((prev) => prev.map((d) => (d.id === id ? { ...d, enabled: !d.enabled } : d)))
+          }
+          onSetAllEnabled={(enabled) => setDaemons((prev) => prev.map((d) => ({ ...d, enabled })))}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'kernel' && (
+        <KernelDrawer
+          blueprint={shipBlueprint}
+          onApplyBlueprint={(next) => {
+            cosmosAudio.playCraft();
+            setShipBlueprint(next);
+            showToast('Ship blueprint updated');
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'paused' && (
+        <PauseModal
+          systemName={system.name}
+          unlockedCount={unlockedMatrix.size}
+          systemsVisited={visitedSystems.size}
+          onResume={() => setPhase('playing')}
+          onTitle={() => {
+            setActiveDrawer(null);
+            setPhase('title');
+          }}
+          onReset={handleReset}
+        />
+      )}
+    </main>
+  );
+}

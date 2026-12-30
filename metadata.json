@@ -1,0 +1,6 @@
+{
+  "name": "AIM Cosmos",
+  "description": "Infinite-scale 3D space exploration simulator with 1px-per-star-system procedural generation, three design generators, a 100x100 progression matrix, 30 autonomous daemons, a first-person upgradeable starship home, WebAssembly physics, and two integrated AI agents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
