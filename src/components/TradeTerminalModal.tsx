@@ -5,6 +5,8 @@ import type { MarketQuote, SupplyLevel } from '../game/market';
 
 interface TradeTerminalModalProps {
   systemLabel: string;
+  /** Faction terms here, in one line, if a faction holds this system. */
+  factionNote?: string;
   quotes: MarketQuote[];
   cargo: ResourceBag;
   credits: number;
@@ -26,6 +28,7 @@ const LOTS = [1, 10, 50];
 
 export function TradeTerminalModal({
   systemLabel,
+  factionNote,
   quotes,
   cargo,
   credits,
@@ -51,6 +54,7 @@ export function TradeTerminalModal({
               Credits: <span className="text-amber-200">{Math.round(credits)}</span>
               {' · '}Cargo free: <span className="text-sky-300">{Math.floor(cargoFree)}</span>
             </p>
+            {factionNote && <p className="text-xs text-fuchsia-300">{factionNote}</p>}
           </div>
           <button
             type="button"
@@ -117,7 +121,7 @@ export function TradeTerminalModal({
                   <span className="w-12 text-right text-slate-300">x{have}</span>
                   <button
                     type="button"
-                    disabled={have === 0}
+                    disabled={have === 0 || q.refused}
                     onClick={() => onSell(q.id, lot)}
                     className="w-24 py-1 rounded border border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/10 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   >
@@ -125,7 +129,7 @@ export function TradeTerminalModal({
                   </button>
                   <button
                     type="button"
-                    disabled={cargoFree < 1 || credits < q.buy}
+                    disabled={cargoFree < 1 || credits < q.buy || q.refused}
                     onClick={() => onBuy(q.id, lot)}
                     className="w-24 py-1 rounded border border-sky-500/50 text-sky-200 hover:bg-sky-500/10 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   >

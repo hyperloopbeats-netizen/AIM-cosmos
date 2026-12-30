@@ -54,6 +54,17 @@ import { landingSitesFor, terrainForSite } from './game/landingSites';
 import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
 import { TradeTerminalModal } from './components/TradeTerminalModal';
 import { LogisticsModal } from './components/LogisticsModal';
+import { FactionsModal } from './components/FactionsModal';
+import {
+  applyStanding,
+  attitudeOf,
+  createFactionState,
+  factionById,
+  progressContract,
+  territoryOf,
+  tradeTerms,
+  type FactionState,
+} from './game/factions';
 import {
   addRoute,
   canCollectRigHere,
@@ -331,6 +342,10 @@ export default function App() {
 
   // Derived cosmic data
   const system = useMemo(() => getStarSystem(systemX, systemY), [systemX, systemY]);
+  // The faction that holds this system, if any (roadmap item 15).
+  const factionHere = useMemo(() => territoryOf(systemX, systemY), [systemX, systemY]);
+  const factionHereRef = useRef(factionHere);
+  factionHereRef.current = factionHere;
   const sun = useMemo(() => getSunInSystem(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
   // Planets (typed: rocky, ocean, ringed, gas giant) followed by their landable moons.
   const planets = useMemo(() => getBodiesForSun(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
@@ -435,6 +450,7 @@ export default function App() {
   const [marketState, setMarketState] = useState<MarketState>(() => initialSave.marketState ?? {});
   const [codex, setCodex] = useState<CodexState>(() => initialSave.codex ?? createCodex());
   const [logistics, setLogistics] = useState<LogisticsState>(() => initialSave.logistics ?? createLogistics());
+  const [factions, setFactions] = useState<FactionState>(() => initialSave.factions ?? createFactionState());
   const [sideMission, setSideMission] = useState<SideMission | null>(() =>
     isSideMission(initialSave.sideMission) ? initialSave.sideMission : null
   );
@@ -504,6 +520,7 @@ export default function App() {
         marketState: pruneMarket(marketState, Date.now()),
         codex,
         logistics,
+        factions,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -526,7 +543,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, showToast,
     ]
   );
 
@@ -649,6 +666,7 @@ export default function App() {
       marketState: pruneMarket(marketState, Date.now()),
       codex,
       logistics,
+      factions,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -664,7 +682,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -849,6 +867,7 @@ export default function App() {
       onOpenCrate: () => {
         const lootMult = callbacksStateRef.current.threat?.lootMult ?? 1;
         const crateCredits = Math.round(28 * lootMult);
+        setFactions((f) => applyStanding(f, factionHereRef.current, 'loot'));
         setRawStats((s) => ({
           ...s,
           credits: s.credits + crateCredits,
@@ -888,6 +907,7 @@ export default function App() {
           .join(', ');
         const curDef = callbacksStateRef.current;
         setCodex((c) => recordSpecies(c, spec, curDef.planet, 'defeated', Date.now()));
+        setFactions((f) => applyStanding(f, factionHereRef.current, 'kill'));
         recordWorldDelta(curDef.planet.id, 'kill', spec.id, spec.name, curDef.telemetry.playerDir);
         showToast(`Defeated ${spec.name} · +${spec.lootAmount} ${spec.lootResource} · ${partTxt}`);
       },
@@ -896,6 +916,7 @@ export default function App() {
         const pet = createTamedAnimal(spec, cur.planet.id, cur.planet.name, `${systemX}:${systemY}`);
         setTamedAnimals((prev) => [...prev, pet]);
         setCodex((c) => recordSpecies(c, spec, cur.planet, 'tamed', Date.now()));
+        setFactions((f) => applyStanding(f, factionHereRef.current, 'tame'));
         setRawStats((prev) => ({ ...prev, researchXp: prev.researchXp + spec.xpReward * 2 }));
         recordWorldDelta(cur.planet.id, 'tame', spec.id, spec.name, cur.telemetry.playerDir);
         if (packBonusCount > 0) {
@@ -964,6 +985,7 @@ export default function App() {
             credits: prev.credits + 12,
           }));
           recordWorldDelta(cur.planet.id, 'mine', _nodeId, resourceId, cur.telemetry.playerDir);
+          setFactions((f) => applyStanding(f, factionHereRef.current, 'mine'));
           showToast(`Node depleted · +${gain} ${resourceId}`);
         }
       },
@@ -986,6 +1008,7 @@ export default function App() {
           cur.telemetry.playerDir,
         );
         setCodex((c) => recordScan(c, cur.planet, Date.now()));
+        setFactions((f) => applyStanding(f, factionHereRef.current, 'scan'));
         if (isNew) {
           setScannedPlanets((prev) => new Set(prev).add(cur.planet.id));
           showToast(`New flora species logged · +${xpGain} XP`);
@@ -1272,7 +1295,14 @@ export default function App() {
       shipOnSurfaceRef.current = false;
       shipPlanetIdRef.current = `${tx}:${ty}:${getSunInSystem(tx, ty, tSun).sunIndex}:0`;
       if (launch > 0) setRawStats((s) => ({ ...s, fuel: Math.max(0, Number((s.fuel - launch).toFixed(1))) }));
-      setCodex((c) => recordEvent(c, `Jumped to ${getStarSystem(tx, ty).name}.`, Date.now()));
+      const arrivalFaction = territoryOf(tx, ty);
+      setCodex((c) =>
+        recordEvent(
+          c,
+          `Jumped to ${getStarSystem(tx, ty).name}${arrivalFaction ? `, ${factionById(arrivalFaction).name} space` : ''}.`,
+          Date.now()
+        )
+      );
       setSystemX(tx);
       setSystemY(ty);
       setSunIndex(tSun);
@@ -1557,26 +1587,64 @@ export default function App() {
   );
 
   const marketCtx = useMemo(() => ({ systemX, systemY, sunIndex, planets }), [systemX, systemY, sunIndex, planets]);
+  const factionStandingHere = factionHere ? factions.standing[factionHere] : 0;
+  const marketTerms = useCallback(
+    (id: ResourceId) => tradeTerms(factionHere, factionStandingHere, id),
+    [factionHere, factionStandingHere]
+  );
+
+  /** Standing and contract progress from a sale in a faction's space. */
+  const creditFactionSale = useCallback(
+    (sold: Partial<Record<ResourceId, number>>) => {
+      if (!factionHere) return;
+      const spec = factionById(factionHere);
+      let next = factions;
+      let bonus = 0;
+      for (const [id, n] of Object.entries(sold) as [ResourceId, number][]) {
+        if (!n) continue;
+        next = applyStanding(next, factionHere, spec.wants.includes(id) ? 'sellWanted' : 'sell', n);
+        const prog = progressContract(next, factionHere, id, n);
+        next = prog.state;
+        if (prog.completed) {
+          bonus += prog.completed.reward;
+          showToast(`${spec.name} contract done: +${prog.completed.reward} cr and +10 standing`);
+        }
+      }
+      setFactions(next);
+      if (bonus > 0) setRawStats((s) => ({ ...s, credits: s.credits + bonus }));
+    },
+    [factionHere, factions, showToast]
+  );
 
   const handleMarketSell = useCallback(
     (id: ResourceId, units: number) => {
-      const res = marketSell(marketCtx, marketState, id, units, resources[id] ?? 0, Date.now());
-      if (!res.ok) return;
+      const res = marketSell(marketCtx, marketState, id, units, resources[id] ?? 0, Date.now(), marketTerms);
+      if (!res.ok) {
+        if (res.reason === 'refused' && factionHere) showToast(`The ${factionById(factionHere).name} refuse to trade with you`);
+        return;
+      }
+      creditFactionSale({ [id]: res.units });
       setMarketState(res.state);
       setResources((r) => ({ ...r, [id]: Math.max(0, (r[id] ?? 0) - res.units) }));
       setRawStats((s) => ({ ...s, credits: s.credits + res.credits, unitsSold: (s.unitsSold ?? 0) + res.units }));
       cosmosAudio.playPickup();
       showToast(`Sold ${res.units} ${RESOURCES.find((r) => r.id === id)?.name ?? id} for ${res.credits} cr`);
     },
-    [marketCtx, marketState, resources, showToast]
+    [marketCtx, marketState, resources, marketTerms, factionHere, creditFactionSale, showToast]
   );
 
   const handleMarketBuy = useCallback(
     (id: ResourceId, units: number) => {
       const free = Math.max(0, stats.cargoCapacity - cargoUsed);
-      const res = marketBuy(marketCtx, marketState, id, units, rawStats.credits, free, Date.now());
+      const res = marketBuy(marketCtx, marketState, id, units, rawStats.credits, free, Date.now(), marketTerms);
       if (!res.ok) {
-        showToast(res.reason === 'no-cargo-space' ? 'Cargo hold is full' : 'Not enough credits');
+        showToast(
+          res.reason === 'refused' && factionHere
+            ? `The ${factionById(factionHere).name} refuse to trade with you`
+            : res.reason === 'no-cargo-space'
+            ? 'Cargo hold is full'
+            : 'Not enough credits'
+        );
         return;
       }
       setMarketState(res.state);
@@ -1585,13 +1653,17 @@ export default function App() {
       cosmosAudio.playClick();
       showToast(`Bought ${res.units} ${RESOURCES.find((r) => r.id === id)?.name ?? id} for ${res.credits} cr`);
     },
-    [marketCtx, marketState, rawStats.credits, stats.cargoCapacity, cargoUsed, showToast]
+    [marketCtx, marketState, rawStats.credits, stats.cargoCapacity, cargoUsed, marketTerms, factionHere, showToast]
   );
 
   const handleMarketSellAll = useCallback(() => {
-    const res = marketSellAll(marketCtx, marketState, resources, Date.now());
+    const res = marketSellAll(marketCtx, marketState, resources, Date.now(), marketTerms);
     const units = Object.values(res.sold).reduce((a, v) => a + (v ?? 0), 0);
-    if (units === 0) return;
+    if (units === 0) {
+      if (factionHere && marketTerms('ferrite').refused) showToast(`The ${factionById(factionHere).name} refuse to trade with you`);
+      return;
+    }
+    creditFactionSale(res.sold);
     setMarketState(res.state);
     setResources((r) => {
       const next = { ...r };
@@ -1601,7 +1673,7 @@ export default function App() {
     setRawStats((s) => ({ ...s, credits: s.credits + res.credits, unitsSold: (s.unitsSold ?? 0) + units }));
     cosmosAudio.playPickup();
     showToast(`Sold ${units} units of cargo for ${res.credits} cr`);
-  }, [marketCtx, marketState, resources, showToast]);
+  }, [marketCtx, marketState, resources, marketTerms, factionHere, creditFactionSale, showToast]);
 
   const handleGoalAction = useCallback(
     (action: GoalActionType) => {
@@ -2279,6 +2351,16 @@ export default function App() {
         />
       )}
 
+      {phase === 'playing' && activeDrawer === 'factions' && (
+        <FactionsModal
+          factions={factions}
+          here={factionHere}
+          systemName={system.name}
+          recent={`${rawStats.creaturesDefeated ?? 0} creatures defeated, ${tamedAnimals.length} tamed, ${rawStats.unitsSold ?? 0} units sold`}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
       {phase === 'playing' && activeDrawer === 'logistics' && (
         <LogisticsModal
           bases={baseRecords}
@@ -2333,7 +2415,12 @@ export default function App() {
       {phase === 'playing' && activeDrawer === 'market' && (
         <TradeTerminalModal
           systemLabel={system.name}
-          quotes={quoteMarket(marketCtx, marketState, Date.now())}
+          quotes={quoteMarket(marketCtx, marketState, Date.now(), marketTerms)}
+          factionNote={
+            factionHere
+              ? `${factionById(factionHere).name} space · ${attitudeOf(factionStandingHere)} · they pay more for ${factionById(factionHere).wants.join(' and ')}`
+              : undefined
+          }
           cargo={resources}
           credits={rawStats.credits}
           cargoFree={Math.max(0, stats.cargoCapacity - cargoUsed)}
