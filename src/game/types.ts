@@ -21,7 +21,8 @@ export type ActiveDrawer =
   | 'market'
   | 'codex'
   | 'logistics'
-  | 'factions';
+  | 'factions'
+  | 'colonies';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -444,6 +445,8 @@ export interface SaveData {
   factions?: import('./factions').FactionState;
   /** Wildlife populations on each planet visited (roadmap item 18). */
   ecology?: import('./ecosystems').EcologyState;
+  /** Colonies at bases with a Colony Nexus (roadmap item 19). */
+  colonies?: import('./colonies').ColonyState;
 }
 
 export interface SurfaceNodeHUD {

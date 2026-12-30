@@ -253,3 +253,33 @@ export function wholeUnits(bag: StoredBag | undefined): Partial<ResourceBag> {
   }
   return out;
 }
+
+/** What changed in base storage between two snapshots, by base and resource. */
+export function storageDelta(before: Record<string, StoredBag>, after: Record<string, StoredBag>): Record<string, StoredBag> {
+  const out: Record<string, StoredBag> = {};
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const b = before[id] ?? {};
+    const a = after[id] ?? {};
+    const d: StoredBag = {};
+    for (const r of RESOURCES) {
+      const diff = round2((a[r.id] ?? 0) - (b[r.id] ?? 0));
+      if (diff !== 0) d[r.id] = diff;
+    }
+    if (Object.keys(d).length) out[id] = d;
+  }
+  return out;
+}
+
+/** Applies a storage change on top of the latest state, never below zero. */
+export function applyStorageDelta(state: LogisticsState, delta: Record<string, StoredBag>): LogisticsState {
+  if (!Object.keys(delta).length) return state;
+  const storage = { ...state.storage };
+  for (const [baseId, d] of Object.entries(delta)) {
+    let bag = storage[baseId] ?? {};
+    for (const [id, v] of Object.entries(d) as [ResourceId, number][]) {
+      bag = addTo(bag, id, Math.max(v, -(bag[id] ?? 0)));
+    }
+    storage[baseId] = bag;
+  }
+  return { ...state, storage };
+}

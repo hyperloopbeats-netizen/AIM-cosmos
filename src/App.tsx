@@ -55,6 +55,8 @@ import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll
 import { TradeTerminalModal } from './components/TradeTerminalModal';
 import { LogisticsModal } from './components/LogisticsModal';
 import { FactionsModal } from './components/FactionsModal';
+import { ColoniesModal } from './components/ColoniesModal';
+import { collectOutput, setSpecialty, stepColonies, type ColonyState } from './game/colonies';
 import { describeEcology, ecologyFor, levelOf, recordHunt, spawnCounts, type EcologyState } from './game/ecosystems';
 import {
   climateAt,
@@ -78,9 +80,11 @@ import {
 } from './game/factions';
 import {
   addRoute,
+  applyStorageDelta,
   canCollectRigHere,
   createLogistics,
   creditHaul,
+  storageDelta,
   deposit as logisticsDeposit,
   haulRigs,
   removeRoute,
@@ -469,6 +473,8 @@ export default function App() {
   const [logistics, setLogistics] = useState<LogisticsState>(() => initialSave.logistics ?? createLogistics());
   const [factions, setFactions] = useState<FactionState>(() => initialSave.factions ?? createFactionState());
   const [ecology, setEcology] = useState<EcologyState>(() => initialSave.ecology ?? {});
+  const [colonies, setColonies] = useState<ColonyState>(() => initialSave.colonies ?? {});
+  const colonyWarnedRef = useRef(new Map<string, number>());
   const ecologyRef = useRef(ecology);
   ecologyRef.current = ecology;
   const scarceWarnedRef = useRef(new Set<string>());
@@ -543,6 +549,7 @@ export default function App() {
         logistics,
         factions,
         ecology,
+        colonies,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -565,7 +572,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, showToast,
     ]
   );
 
@@ -690,6 +697,7 @@ export default function App() {
       logistics,
       factions,
       ecology,
+      colonies,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -705,7 +713,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1134,6 +1142,7 @@ export default function App() {
     baseRecords,
     placedStructures,
     logistics,
+    colonies,
   });
   daemonCtxRef.current = {
     speedMult: matrixBonuses.daemonSpeedMult,
@@ -1161,6 +1170,7 @@ export default function App() {
     baseRecords,
     placedStructures,
     logistics,
+    colonies,
   };
 
   useEffect(() => {
@@ -1244,6 +1254,24 @@ export default function App() {
               ? { ...prev, storage: creditHaul(prev.storage, haul, ctx.miningOps) }
               : prev
           );
+        }
+      }
+      // Colonies eat, grow, refine and earn every 20 seconds, catching up after time away (roadmap item 19).
+      // Odd ticks, so this never shares a tick with the haulers.
+      if (tickNum % 40 === 1 && ctx.baseRecords.some((b) => b.hasColonyNexus)) {
+        const col = stepColonies(ctx.colonies, ctx.logistics, ctx.baseRecords, ctx.placedStructures, Date.now());
+        setColonies(col.colonies);
+        // Apply what the colonists used as a change, so a deposit made meanwhile is kept.
+        const used = storageDelta(ctx.logistics.storage, col.logistics.storage);
+        if (Object.keys(used).length) setLogistics((prev) => applyStorageDelta(prev, used));
+        if (col.researchXp > 0 || col.credits > 0) {
+          setRawStats((sPrev) => ({ ...sPrev, researchXp: sPrev.researchXp + col.researchXp, credits: sPrev.credits + col.credits }));
+        }
+        const nowMs = Date.now();
+        for (const ev of col.events) {
+          if ((colonyWarnedRef.current.get(ev) ?? 0) + 10 * 60_000 > nowMs) continue;
+          colonyWarnedRef.current.set(ev, nowMs);
+          showToast(ev);
         }
       }
       // Step tamed animal companions resource & part production
@@ -2438,6 +2466,33 @@ export default function App() {
             cosmosAudio.playPickup();
             showToast(`Sold ${qty} ${ANIMAL_PART_META[partId].name} for ${val} cr`);
           }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'colonies' && (
+        <ColoniesModal
+          bases={baseRecords}
+          colonies={colonies}
+          structures={placedStructures}
+          storedFood={(baseId) => logistics.storage[baseId]?.biopolymer ?? 0}
+          herePlanetId={planet.id}
+          onCollect={(baseId) => {
+            const b = baseRecords.find((x) => x.id === baseId);
+            if (!b || b.planetId !== planet.id) return;
+            const got = collectOutput(colonies, baseId);
+            const n = Object.values(got.goods).reduce((a, v) => a + (v ?? 0), 0);
+            if (!n) return;
+            setColonies(got.colonies);
+            setCrafted((prev) => {
+              const next = { ...prev };
+              for (const [id, v] of Object.entries(got.goods)) next[id as CraftedItemId] = (next[id as CraftedItemId] ?? 0) + (v ?? 0);
+              return next;
+            });
+            cosmosAudio.playPickup();
+            showToast(`Collected ${n} goods from ${b.name}`);
+          }}
+          onSetSpecialty={(baseId, sp) => setColonies((prev) => setSpecialty(prev, baseId, sp))}
           onClose={() => setActiveDrawer(null)}
         />
       )}

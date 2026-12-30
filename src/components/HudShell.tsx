@@ -36,6 +36,7 @@ import {
   BookOpen,
   Truck,
   Flag,
+  Users,
   X,
   Radio,
   Eye,
@@ -1009,6 +1010,7 @@ export function HudShell({
                 <ToolBtn icon={<BookOpen className="w-3 h-3" />} label="Codex" compact active={activeDrawer === 'codex'} onClick={() => openDrawerAndCloseTools('codex')} />
                 <ToolBtn icon={<Truck className="w-3 h-3" />} label="Freight" compact active={activeDrawer === 'logistics'} onClick={() => openDrawerAndCloseTools('logistics')} />
                 <ToolBtn icon={<Flag className="w-3 h-3" />} label="Factions" compact active={activeDrawer === 'factions'} onClick={() => openDrawerAndCloseTools('factions')} />
+                <ToolBtn icon={<Users className="w-3 h-3" />} label="Colonies" compact active={activeDrawer === 'colonies'} onClick={() => openDrawerAndCloseTools('colonies')} />
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">
