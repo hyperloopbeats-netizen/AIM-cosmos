@@ -1,4 +1,5 @@
 import type { PlacedStructure, StructureKind } from './types';
+import { PLANET_RADIUS } from './generators';
 
 export type BuildCategory = 'structure' | 'shelter' | 'decor' | 'outpost' | 'galactic';
 
@@ -459,7 +460,7 @@ export interface BaseProtectionReport {
 export function evaluateBaseProtection(
   playerDir: [number, number, number],
   planetStructures: PlacedStructure[],
-  planetRadius = 56,
+  planetRadius = PLANET_RADIUS,
   inShipCabin = false
 ): BaseProtectionReport {
   let powerGenerated = 10; // Baseline AETHER-01 ship relay

@@ -1,4 +1,5 @@
 import type { PlacedStructure, StructureKind } from './types';
+import { PLANET_RADIUS } from './generators';
 import { PANEL_SIZE, dotVec3, normalizeVec3, offsetOnSphere, surfaceArcDist, type Vec3Tuple } from './buildSnap';
 
 // Pure spherical solid-collision solver preventing player & wild creatures from walking through walls,
@@ -83,7 +84,7 @@ export function resolveSphereCollisions(
   entityRadius: number,
   structures: PlacedStructure[],
   openDoorIds: Set<string>,
-  planetRadius = 56,
+  planetRadius = PLANET_RADIUS,
   includeShipHull = true
 ): Vec3Tuple {
   let dir = normalizeVec3(candidateDir);

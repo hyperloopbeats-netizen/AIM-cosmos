@@ -217,3 +217,21 @@ test('spherical planetoid generators keep north pole flat and guarantee abundant
   const boulders = generateSurfaceBoulders(terrain, 65);
   assert.equal(boulders.length, 65);
 });
+
+test('shelter checks use the real planet size by default, so far walls do not count', async () => {
+  const { PLANET_RADIUS } = await import('./generators');
+  const at = (k: PlacedStructure['kind'], x: number, z: number, i: number): PlacedStructure => {
+    const y = Math.sqrt(1 - x * x - z * z);
+    return { id: `${k}${i}`, planetId: 'p1', kind: k, x, y, z, rotationY: 0, createdAt: 1 };
+  };
+  const layout = (d: number) => [
+    at('floor_tile', 0, 0, 1), at('roof_panel', 0, 0, 2),
+    at('wall_solid', d, 0, 3), at('wall_window', -d, 0, 4), at('wall_door', 0, d, 5), at('wall_solid', 0, -d, 6),
+  ];
+  // Walls about 1.1 m away enclose you on the real 1,120 m planet...
+  assert.equal(evaluateBaseProtection([0, 1, 0], layout(0.001)).isEnclosed, true);
+  // ...walls 22 m away do not, though they would on the old 56 m planet.
+  assert.equal(evaluateBaseProtection([0, 1, 0], layout(0.02)).isEnclosed, false);
+  assert.equal(evaluateBaseProtection([0, 1, 0], layout(0.02), 56).isEnclosed, true);
+  assert.equal(PLANET_RADIUS, 1120);
+});

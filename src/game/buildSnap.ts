@@ -1,4 +1,5 @@
 import type { PlacedStructure, ResourceBag, StructureKind } from './types';
+import { PLANET_RADIUS } from './generators';
 import { BASE_PART_SPECS } from './baseBuilding';
 import { canAffordStructure, getStructureBlueprint } from './gameplay';
 
@@ -259,7 +260,7 @@ export function resolveBuildPlacement(params: ResolveBuildParams): SnapResult {
     rawDir,
     kind,
     existing,
-    planetRadius = 56,
+    planetRadius = PLANET_RADIUS,
     elevationOffset = 0,
     manualRotY = 0,
     autoSnap = true,
@@ -672,7 +673,7 @@ export function suggestNextBuildParts(
   existing: PlacedStructure[],
   resources: ResourceBag,
   powerOnline: boolean,
-  planetRadius = 56
+  planetRadius = PLANET_RADIUS
 ): BuildSuggestion[] {
   const floors = existing.filter((s) => s.kind === 'floor_tile');
   const walls = existing.filter((s) => isWallKind(s.kind));
@@ -751,7 +752,7 @@ export function computeAutoBuildAction(
   resources: ResourceBag,
   powerOnline: boolean,
   preferredKind?: StructureKind,
-  planetRadius = 56
+  planetRadius = PLANET_RADIUS
 ): AutoBuildAction | null {
   if (preferredKind && canAffordStructure(preferredKind, resources)) {
     const direct = findBestOpenAutoSlot(preferredKind, focusDir, existing, planetRadius);
