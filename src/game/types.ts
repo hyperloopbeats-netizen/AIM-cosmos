@@ -23,7 +23,8 @@ export type ActiveDrawer =
   | 'logistics'
   | 'factions'
   | 'colonies'
-  | 'crew';
+  | 'crew'
+  | 'hub';
 
 export type LocomotionMode = 'walk' | 'fly';
 
