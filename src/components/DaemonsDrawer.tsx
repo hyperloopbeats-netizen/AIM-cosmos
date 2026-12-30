@@ -1,9 +1,22 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import type { DaemonSquad, DaemonState } from '../game/types';
+import { COLONY_ROLE, canPostAt, daemonLevel, runsToNextLevel, type DaemonPost } from '../game/daemonOps';
+
+export interface DaemonSite {
+  kind: DaemonPost['kind'];
+  id: string;
+  name: string;
+}
 
 interface DaemonsDrawerProps {
   daemons: DaemonState[];
+  powered: Set<string>;
+  powerCap: number;
+  powerUsed: number;
+  posts: Record<string, DaemonPost>;
+  sites: DaemonSite[];
+  onAssign: (id: string, post: DaemonPost | null) => void;
   onToggleDaemon: (id: string) => void;
   onSetAllEnabled: (enabled: boolean) => void;
   onClose: () => void;
@@ -22,6 +35,12 @@ const SQUADS: Array<'All' | DaemonSquad> = [
 
 export function DaemonsDrawer({
   daemons,
+  powered,
+  powerCap,
+  powerUsed,
+  posts,
+  sites,
+  onAssign,
   onToggleDaemon,
   onSetAllEnabled,
   onClose,
@@ -29,7 +48,8 @@ export function DaemonsDrawer({
   const [squad, setSquad] = useState<'All' | DaemonSquad>('All');
   const activeCount = daemons.filter((d) => d.enabled).length;
   const totalCount = daemons.length;
-  const totalPower = daemons.reduce((acc, d) => acc + (d.enabled ? d.powerDraw : 0), 0);
+  const awayCount = Object.keys(posts).length;
+  const unpowered = daemons.filter((d) => d.enabled && !posts[d.id] && !powered.has(d.id)).length;
   const filtered = squad === 'All' ? daemons : daemons.filter((d) => d.squad === squad);
 
   return (
@@ -43,7 +63,9 @@ export function DaemonsDrawer({
             Autonomous Daemons ({activeCount}/{totalCount} Active)
           </h2>
           <div className="text-[11px] text-slate-400 font-mono-num">
-            Draw {totalPower.toFixed(1)} kW · 7 squads · continuous scheduler
+            Ship power {powerUsed.toFixed(1)} / {powerCap.toFixed(1)} kW
+            {unpowered > 0 ? ` · ${unpowered} without power` : ''}
+            {awayCount > 0 ? ` · ${awayCount} posted away` : ''}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -81,14 +103,29 @@ export function DaemonsDrawer({
       </div>
 
       <div className="flex-1 overflow-y-auto cosmos-scroll divide-y divide-slate-800/70">
-        {filtered.map((d) => (
+        {unpowered > 0 && (
+          <p className="px-4 py-2 text-[11px] text-amber-300/90">
+            The ship runs daemons in order until its power is spent. Pause the ones you don't need, post some to a colony or rig, or
+            upgrade the warp drive, shielding or bio scanner for more power.
+          </p>
+        )}
+        {filtered.map((d) => {
+          const post = posts[d.id];
+          const level = daemonLevel(d.runs);
+          const toNext = runsToNextLevel(d.runs);
+          const options = sites.filter((st) => canPostAt(d.squad, st.kind));
+          const noPower = d.enabled && !post && !powered.has(d.id);
+          return (
           <div key={d.id} className="flex items-center gap-3 px-4 py-2.5 text-xs">
             <span className="font-mono-num text-slate-500 w-6 shrink-0">
               {String(d.index).padStart(2, '0')}
             </span>
             <div className="flex-1 min-w-0">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="font-medium text-white truncate">{d.name}</span>
+                <span className="font-medium text-white truncate">
+                  {d.name} <span className="text-amber-300 font-mono-num">Lv {level}</span>
+                  {toNext !== null && <span className="text-slate-500 font-normal"> · {toNext} runs to next</span>}
+                </span>
                 <span className="text-[11px] text-slate-400 font-mono-num shrink-0">
                   {d.squad} · {d.lastOutput}
                 </span>
@@ -104,7 +141,38 @@ export function DaemonsDrawer({
                   ×{d.runs}
                 </span>
               </div>
+              {options.length > 0 && (
+                <div className="mt-1 flex items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500">Post</span>
+                  <select
+                    aria-label={`Where ${d.name} works`}
+                    value={post ? `${post.kind}:${post.id}` : 'ship'}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'ship') return onAssign(d.id, null);
+                      const i = v.indexOf(':');
+                      onAssign(d.id, { kind: v.slice(0, i) as DaemonPost['kind'], id: v.slice(i + 1) });
+                    }}
+                    className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200"
+                  >
+                    <option value="ship">Ship</option>
+                    {options.map((st) => (
+                      <option key={`${st.kind}:${st.id}`} value={`${st.kind}:${st.id}`}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                  {post && (
+                    <span className="text-teal-300">
+                      {post.kind === 'rig' ? 'more rig output' : `more ${COLONY_ROLE[d.squad] ?? 'help'}`}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
+            {post ? (
+              <span className="px-2.5 py-1 text-[11px] rounded bg-teal-900/50 text-teal-200 whitespace-nowrap shrink-0">On site</span>
+            ) : (
             <button
               type="button"
               onClick={() => onToggleDaemon(d.id)}
@@ -114,10 +182,12 @@ export function DaemonsDrawer({
                   : 'bg-slate-900 text-slate-500 hover:text-slate-300'
               }`}
             >
-              {d.enabled ? 'Active' : 'Paused'}
+              {noPower ? 'No power' : d.enabled ? 'Active' : 'Paused'}
             </button>
+            )}
           </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

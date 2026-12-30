@@ -447,6 +447,8 @@ export interface SaveData {
   ecology?: import('./ecosystems').EcologyState;
   /** Colonies at bases with a Colony Nexus (roadmap item 19). */
   colonies?: import('./colonies').ColonyState;
+  /** Daemon posts at colonies and rigs, and lifetime runs that set levels (roadmap item 20). */
+  daemonOps?: import('./daemonOps').DaemonOpsState;
 }
 
 export interface SurfaceNodeHUD {

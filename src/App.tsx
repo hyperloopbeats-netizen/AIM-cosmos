@@ -57,6 +57,19 @@ import { LogisticsModal } from './components/LogisticsModal';
 import { FactionsModal } from './components/FactionsModal';
 import { ColoniesModal } from './components/ColoniesModal';
 import { collectOutput, setSpecialty, stepColonies, type ColonyState } from './game/colonies';
+import {
+  assignDaemon,
+  colonyBoosts,
+  createDaemonOps,
+  livePosts,
+  poweredShipDaemons,
+  rigDaemonMult,
+  shipPassives,
+  shipPowerCap,
+  shipPowerUsed,
+  type DaemonOpsState,
+  type DaemonPost,
+} from './game/daemonOps';
 import { describeEcology, ecologyFor, levelOf, recordHunt, spawnCounts, type EcologyState } from './game/ecosystems';
 import {
   climateAt,
@@ -263,7 +276,7 @@ export default function App() {
     () => new Set(initialSave.scannedPlanets)
   );
   const [daemons, setDaemons] = useState<DaemonState[]>(() =>
-    createInitialDaemons(initialSave.daemonsEnabled)
+    createInitialDaemons(initialSave.daemonsEnabled, initialSave.daemonOps?.runs)
   );
   const [shipBlueprint, setShipBlueprint] = useState<string>(initialSave.shipBlueprint);
   const [placedStructures, setPlacedStructures] = useState<PlacedStructure[]>(
@@ -390,20 +403,32 @@ export default function App() {
   const dslBlocks = useMemo(() => parseShipBlueprint(shipBlueprint).blocks, [shipBlueprint]);
   // Blueprint parts set the ship's stats, measured against the stock blueprint (roadmap item 11).
   const blueprintFx = useMemo(() => blueprintEffect(dslBlocks, upgrades), [dslBlocks, upgrades]);
-  const flightFuelMultRef = useRef(blueprintFx.flightFuelMult);
-  flightFuelMultRef.current = blueprintFx.flightFuelMult;
+  // Daemons you manage: a ship power budget, levels and posts at colonies and rigs (roadmap item 20).
+  const [daemonOps, setDaemonOps] = useState<DaemonOpsState>(() => ({ ...createDaemonOps(), posts: initialSave.daemonOps?.posts ?? {} }));
+  const daemonPosts = useMemo(
+    () => livePosts(daemonOps, baseRecords.filter((b) => b.hasColonyNexus).map((b) => b.id), miningOps.map((o) => o.id)),
+    [daemonOps, baseRecords, miningOps]
+  );
+  const daemonPowerCap = useMemo(() => shipPowerCap(upgrades), [upgrades]);
+  const poweredDaemons = useMemo(() => poweredShipDaemons(daemons, daemonPosts, daemonPowerCap), [daemons, daemonPosts, daemonPowerCap]);
+  const passivesRaw = shipPassives(daemons, poweredDaemons);
+  const passivesKey = `${passivesRaw.flightFuelMult}|${passivesRaw.nightDrainMult}|${passivesRaw.cargoBonus}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const daemonPassives = useMemo(() => passivesRaw, [passivesKey]);
+  const flightFuelMultRef = useRef(blueprintFx.flightFuelMult * daemonPassives.flightFuelMult);
+  flightFuelMultRef.current = blueprintFx.flightFuelMult * daemonPassives.flightFuelMult;
   const stats = useMemo(() => {
     const base = applyBlueprint(applyShipStats(rawStats, upgrades, matrixBonuses), blueprintFx);
-    return { ...base, cargoCapacity: base.cargoCapacity + structureCargoBonus(structureCounts) };
-  }, [rawStats, upgrades, matrixBonuses, structureCounts, blueprintFx]);
+    return { ...base, cargoCapacity: base.cargoCapacity + structureCargoBonus(structureCounts) + daemonPassives.cargoBonus };
+  }, [rawStats, upgrades, matrixBonuses, structureCounts, blueprintFx, daemonPassives]);
   const cargoUsed = useMemo(() => sumCargo(resources), [resources]);
   const upgradeLevelsTotal = useMemo(
     () => Object.values(upgrades).reduce((sum, lvl) => sum + lvl, 0),
     [upgrades]
   );
   const activeDaemonsCount = useMemo(
-    () => daemons.filter((d) => d.enabled).length,
-    [daemons]
+    () => poweredDaemons.size,
+    [poweredDaemons]
   );
   const weaponStats = useMemo(() => getWeaponStats(weapon), [weapon]);
   const planetStructures = useMemo(
@@ -550,6 +575,7 @@ export default function App() {
         factions,
         ecology,
         colonies,
+        daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -572,7 +598,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, showToast,
     ]
   );
 
@@ -652,6 +678,17 @@ export default function App() {
     }
   }, [initialLoad, showToast]);
 
+  // Once per session, say when some enabled daemons are waiting for ship power (roadmap item 20).
+  const powerNoticeRef = useRef(false);
+  useEffect(() => {
+    if (phase !== 'playing' || powerNoticeRef.current) return;
+    const waiting = daemons.filter((d) => d.enabled && !daemonPosts[d.id] && !poweredDaemons.has(d.id)).length;
+    if (waiting === 0) return;
+    powerNoticeRef.current = true;
+    // No cleanup: the daemons tick re-renders every half second and would cancel the timer.
+    window.setTimeout(() => showToast(`${waiting} daemons are waiting for ship power. Open Daemons to choose which run.`), 2500);
+  }, [phase, daemons, daemonPosts, poweredDaemons, showToast]);
+
   const handleExportSave = useCallback(() => {
     const persister = deltaPersisterRef.current;
     const daemonsEnabled: Record<string, boolean> = {};
@@ -698,6 +735,7 @@ export default function App() {
       factions,
       ecology,
       colonies,
+      daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -713,7 +751,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1143,6 +1181,9 @@ export default function App() {
     placedStructures,
     logistics,
     colonies,
+    poweredDaemons,
+    daemonPosts,
+    nightDrainMult: daemonPassives.nightDrainMult,
   });
   daemonCtxRef.current = {
     speedMult: matrixBonuses.daemonSpeedMult,
@@ -1171,6 +1212,9 @@ export default function App() {
     placedStructures,
     logistics,
     colonies,
+    poweredDaemons,
+    daemonPosts,
+    nightDrainMult: daemonPassives.nightDrainMult,
   };
 
   useEffect(() => {
@@ -1188,6 +1232,8 @@ export default function App() {
         stats: ctx.stats,
         totalCargo: ctx.cargoUsed,
         unlockedCount: ctx.unlockedCount,
+        powered: ctx.poweredDaemons,
+        posted: ctx.daemonPosts,
       });
       // Keep the ref current so a second tick before the next render steps from the new state.
       ctx.daemons = res.daemons;
@@ -1230,7 +1276,9 @@ export default function App() {
       // Step off-planet autonomous mining fleet operations (boosted by Subspace Relays & Colony Nexus!)
       if (ctx.miningOpsCount > 0) {
         setMiningOps((ops) => {
-          const stepped = stepOffPlanetMiningOps(ops, 0.5, ctx.uplinkBonus * ctx.galacticNet.subspaceBonus);
+          const stepped = stepOffPlanetMiningOps(ops, 0.5, ctx.uplinkBonus * ctx.galacticNet.subspaceBonus, (op) =>
+            rigDaemonMult(ctx.daemons, ctx.daemonPosts, op.id)
+          );
           return stepped.ops;
         });
       }
@@ -1259,7 +1307,7 @@ export default function App() {
       // Colonies eat, grow, refine and earn every 20 seconds, catching up after time away (roadmap item 19).
       // Odd ticks, so this never shares a tick with the haulers.
       if (tickNum % 40 === 1 && ctx.baseRecords.some((b) => b.hasColonyNexus)) {
-        const col = stepColonies(ctx.colonies, ctx.logistics, ctx.baseRecords, ctx.placedStructures, Date.now());
+        const col = stepColonies(ctx.colonies, ctx.logistics, ctx.baseRecords, ctx.placedStructures, Date.now(), colonyBoosts(ctx.daemons, ctx.daemonPosts));
         setColonies(col.colonies);
         // Apply what the colonists used as a change, so a deposit made meanwhile is kept.
         const used = storageDelta(ctx.logistics.storage, col.logistics.storage);
@@ -1295,7 +1343,7 @@ export default function App() {
       const roll = (((tickNum * 0.6180339887 + (ctx.planet.seed % 9973) * 0.000137) % 1) + 1) % 1;
       setWeather((wPrev) => stepClimateWeather(wPrev, 0.5, ctx.planet, ctx.spectralClass, nowClimate, ctx.hazard, roll));
       // Step full 10-vital Survival + Base Shelter Protection + AEGIS daemon bonuses
-      const aegisBonus = prevDaemons.filter((d) => d.squad === 'Aegis' && d.enabled).length;
+      const aegisBonus = prevDaemons.filter((d) => d.squad === 'Aegis' && ctx.poweredDaemons.has(d.id)).length;
       const { viewMode: vm, telemetry: tel, shelterReport: shelter, weather: wx } = ctx;
       setSurvival((sv) => {
         const stepped = stepSurvival(sv, {
@@ -1305,7 +1353,7 @@ export default function App() {
           hasOxygenUnit: shelter.hasOxygenUnit,
           hasMedPod: shelter.hasMedPod,
           // Nights drain the suit's heat faster where the air is thin.
-          weather: { ...wx, thermalPenalty: wx.thermalPenalty + nightThermalDrain(nowClimate, ctx.atmosphere) },
+          weather: { ...wx, thermalPenalty: wx.thermalPenalty + nightThermalDrain(nowClimate, ctx.atmosphere) * ctx.nightDrainMult },
           // Threat tier adds to the world's own hazard (danger grows with distance).
           hazardLevel: ctx.hazard,
           shieldRating: ctx.stats.shieldRating,
@@ -1839,6 +1887,7 @@ export default function App() {
     setVisitedSystems(new Set(def.visitedSystems));
     setScannedPlanets(new Set());
     setDaemons(createInitialDaemons());
+    setDaemonOps(createDaemonOps());
     setShipBlueprint(def.shipBlueprint);
     setPlacedStructures([]);
     setClaimedGoals(new Set());
@@ -2714,6 +2763,22 @@ export default function App() {
       {phase === 'playing' && activeDrawer === 'daemons' && (
         <DaemonsDrawer
           daemons={daemons}
+          powered={poweredDaemons}
+          powerCap={daemonPowerCap}
+          powerUsed={shipPowerUsed(daemons, poweredDaemons)}
+          posts={daemonPosts}
+          sites={[
+            ...baseRecords.filter((b) => b.hasColonyNexus).map((b) => ({ kind: 'colony' as const, id: b.id, name: `${b.name} colony` })),
+            ...miningOps.map((o) => ({ kind: 'rig' as const, id: o.id, name: `Rig at ${o.planetName}` })),
+          ]}
+          onAssign={(id, post: DaemonPost | null) =>
+            setDaemonOps((prev) =>
+              assignDaemon({ ...prev, posts: daemonPosts }, daemons, id, post, {
+                colonies: baseRecords.filter((b) => b.hasColonyNexus).map((b) => b.id),
+                rigs: miningOps.map((o) => o.id),
+              })
+            )
+          }
           onToggleDaemon={(id) =>
             setDaemons((prev) => prev.map((d) => (d.id === id ? { ...d, enabled: !d.enabled } : d)))
           }
