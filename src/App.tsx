@@ -748,7 +748,10 @@ export default function App() {
     resources, placedStructures, buildMode, selectedStructureKind, dslBlocks, worldDeltas,
   ]);
 
-  // Continuous 30-Daemon + Outpost Structure scheduler loop (2Hz)
+  // Continuous Daemon + Outpost Structure scheduler loop (2Hz).
+  // Everything the loop reads lives in this ref, refreshed on every render, so the
+  // interval below is created once per play session instead of being torn down and
+  // restarted whenever telemetry (about every 0.14 s) or weather changes.
   const daemonCtxRef = useRef({
     speedMult: matrixBonuses.daemonSpeedMult,
     planet,
@@ -758,6 +761,15 @@ export default function App() {
     unlockedCount: unlockedMatrix.size,
     structureCounts,
     saveCurrentState,
+    daemons,
+    viewMode,
+    telemetry,
+    shelterReport,
+    weather,
+    miningOpsCount: miningOps.length,
+    tamedAnimalsCount: tamedAnimals.length,
+    uplinkBonus: basePower.uplinkBonus,
+    galacticNet,
   });
   daemonCtxRef.current = {
     speedMult: matrixBonuses.daemonSpeedMult,
@@ -768,6 +780,15 @@ export default function App() {
     unlockedCount: unlockedMatrix.size,
     structureCounts,
     saveCurrentState,
+    daemons,
+    viewMode,
+    telemetry,
+    shelterReport,
+    weather,
+    miningOpsCount: miningOps.length,
+    tamedAnimalsCount: tamedAnimals.length,
+    uplinkBonus: basePower.uplinkBonus,
+    galacticNet,
   };
 
   useEffect(() => {
@@ -776,103 +797,106 @@ export default function App() {
     const id = window.setInterval(() => {
       tickNum++;
       const ctx = daemonCtxRef.current;
-      setDaemons((prev) => {
-        const res = stepDaemons(prev, {
-          dt: 0.5,
-          speedMult: ctx.speedMult,
-          planet: ctx.planet,
-          resources: ctx.resources,
-          stats: ctx.stats,
-          totalCargo: ctx.cargoUsed,
-          unlockedCount: ctx.unlockedCount,
-        });
-        if (Object.keys(res.resourceDeltas).length > 0) {
-          setResources((rPrev) => {
-            const next = { ...rPrev };
-            for (const [k, v] of Object.entries(res.resourceDeltas)) {
-              next[k as ResourceId] += v ?? 0;
-            }
-            return next;
-          });
-        }
-        // Passive outpost & Auto-Drill Rig extraction ticks every ~5 seconds
-        const outpostOre =
-          tickNum % 10 === 0
-            ? (ctx.structureCounts.mining_beacon ?? 0) + (ctx.structureCounts.auto_drill ?? 0) * 4
-            : 0;
-        const outpostXp = tickNum % 10 === 0 ? (ctx.structureCounts.bio_planter ?? 0) * 2 : 0;
-        const outpostHull = tickNum % 10 === 0 ? (ctx.structureCounts.hab_dome ?? 0) * 2 : 0;
-        if (outpostOre > 0) {
-          const free = Math.max(0, ctx.stats.cargoCapacity - ctx.cargoUsed);
-          if (free > 0) {
-            setResources((rPrev) => ({
-              ...rPrev,
-              [ctx.planet.primaryResource]: rPrev[ctx.planet.primaryResource] + Math.min(free, outpostOre),
-            }));
-          }
-        }
-        if (res.fuelDelta > 0 || res.hullDelta > 0 || res.xpDelta > 0 || res.creditsDelta > 0 || outpostXp > 0 || outpostHull > 0) {
-          setRawStats((sPrev) => ({
-            ...sPrev,
-            fuel: Math.min(ctx.stats.maxFuel, sPrev.fuel + res.fuelDelta),
-            hull: Math.min(ctx.stats.maxHull, sPrev.hull + res.hullDelta + outpostHull),
-            researchXp: sPrev.researchXp + res.xpDelta + outpostXp,
-            credits: sPrev.credits + res.creditsDelta,
-          }));
-        }
-        // Step off-planet autonomous mining fleet operations (boosted by Subspace Relays & Colony Nexus!)
-        if (miningOps.length > 0) {
-          setMiningOps((ops) => {
-            const stepped = stepOffPlanetMiningOps(ops, 0.5, basePower.uplinkBonus * galacticNet.subspaceBonus);
-            return stepped.ops;
-          });
-        }
-        // Step tamed animal companions resource & part production
-        if (tamedAnimals.length > 0) {
-          setTamedAnimals((prev) => stepTamedAnimals(prev, 0.5, galacticNet.subspaceBonus));
-        }
-        // Step galactic Star Harvester trace resource drain
-        if (galacticNet.harvesterRatePerSec > 0 && tickNum % 10 === 0) {
-          const amt = Math.max(1, Math.round(galacticNet.harvesterRatePerSec * 5));
-          setResources((r) => ({
-            ...r,
-            helium3: r.helium3 + amt,
-            aetherium: r.aetherium + Math.max(1, Math.floor(amt * 0.5)),
-            darkmatter: r.darkmatter + (tickNum % 30 === 0 ? 1 : 0),
-          }));
-        }
-        // Step planet weather cycle every tick
-        setWeather((wPrev) => stepWeather(wPrev, 0.5, ctx.planet.atmosphere.hazardLevel, tickNum + ctx.planet.seed));
-        // Step full 10-vital Survival + Base Shelter Protection + AEGIS daemon bonuses
-        const aegisBonus = prev.filter((d) => d.squad === 'Aegis' && d.enabled).length;
-        setSurvival((sv) => {
-          const stepped = stepSurvival(sv, {
-            dt: 0.5,
-            inSafeZone: viewMode === 'cabin' || viewMode === 'orbit' || viewMode === 'atlas' || telemetry.inSafeZone || shelterReport.isEnclosed,
-            shelterPct: shelterReport.protectionPct,
-            hasOxygenUnit: shelterReport.hasOxygenUnit,
-            hasMedPod: shelterReport.hasMedPod,
-            weather,
-            hazardLevel: ctx.planet.atmosphere.hazardLevel,
-            shieldRating: ctx.stats.shieldRating,
-            daemonBoost: aegisBonus * 0.25,
-            sprinting: telemetry.sprinting,
-            flying: telemetry.locomotionMode === 'fly',
-          });
-          return {
-            ...stepped,
-            health: Math.min(stepped.maxHealth, stepped.health + res.healthDelta),
-            shield: Math.min(stepped.maxShield, stepped.shield + res.shieldDelta),
-            oxygen: Math.min(100, stepped.oxygen + res.oxygenDelta),
-            ammo: Math.min(stepped.maxAmmo, stepped.ammo + res.ammoDelta),
-          };
-        });
-        if (res.shouldCheckpoint) ctx.saveCurrentState(true);
-        return res.daemons;
+      const prevDaemons = ctx.daemons;
+      const res = stepDaemons(prevDaemons, {
+        dt: 0.5,
+        speedMult: ctx.speedMult,
+        planet: ctx.planet,
+        resources: ctx.resources,
+        stats: ctx.stats,
+        totalCargo: ctx.cargoUsed,
+        unlockedCount: ctx.unlockedCount,
       });
+      // Keep the ref current so a second tick before the next render steps from the new state.
+      ctx.daemons = res.daemons;
+      setDaemons(res.daemons);
+
+      if (Object.keys(res.resourceDeltas).length > 0) {
+        setResources((rPrev) => {
+          const next = { ...rPrev };
+          for (const [k, v] of Object.entries(res.resourceDeltas)) {
+            next[k as ResourceId] += v ?? 0;
+          }
+          return next;
+        });
+      }
+      // Passive outpost & Auto-Drill Rig extraction ticks every ~5 seconds
+      const outpostOre =
+        tickNum % 10 === 0
+          ? (ctx.structureCounts.mining_beacon ?? 0) + (ctx.structureCounts.auto_drill ?? 0) * 4
+          : 0;
+      const outpostXp = tickNum % 10 === 0 ? (ctx.structureCounts.bio_planter ?? 0) * 2 : 0;
+      const outpostHull = tickNum % 10 === 0 ? (ctx.structureCounts.hab_dome ?? 0) * 2 : 0;
+      if (outpostOre > 0) {
+        const free = Math.max(0, ctx.stats.cargoCapacity - ctx.cargoUsed);
+        if (free > 0) {
+          setResources((rPrev) => ({
+            ...rPrev,
+            [ctx.planet.primaryResource]: rPrev[ctx.planet.primaryResource] + Math.min(free, outpostOre),
+          }));
+        }
+      }
+      if (res.fuelDelta > 0 || res.hullDelta > 0 || res.xpDelta > 0 || res.creditsDelta > 0 || outpostXp > 0 || outpostHull > 0) {
+        setRawStats((sPrev) => ({
+          ...sPrev,
+          fuel: Math.min(ctx.stats.maxFuel, sPrev.fuel + res.fuelDelta),
+          hull: Math.min(ctx.stats.maxHull, sPrev.hull + res.hullDelta + outpostHull),
+          researchXp: sPrev.researchXp + res.xpDelta + outpostXp,
+          credits: sPrev.credits + res.creditsDelta,
+        }));
+      }
+      // Step off-planet autonomous mining fleet operations (boosted by Subspace Relays & Colony Nexus!)
+      if (ctx.miningOpsCount > 0) {
+        setMiningOps((ops) => {
+          const stepped = stepOffPlanetMiningOps(ops, 0.5, ctx.uplinkBonus * ctx.galacticNet.subspaceBonus);
+          return stepped.ops;
+        });
+      }
+      // Step tamed animal companions resource & part production
+      if (ctx.tamedAnimalsCount > 0) {
+        setTamedAnimals((prev) => stepTamedAnimals(prev, 0.5, ctx.galacticNet.subspaceBonus));
+      }
+      // Step galactic Star Harvester trace resource drain
+      if (ctx.galacticNet.harvesterRatePerSec > 0 && tickNum % 10 === 0) {
+        const amt = Math.max(1, Math.round(ctx.galacticNet.harvesterRatePerSec * 5));
+        setResources((r) => ({
+          ...r,
+          helium3: r.helium3 + amt,
+          aetherium: r.aetherium + Math.max(1, Math.floor(amt * 0.5)),
+          darkmatter: r.darkmatter + (tickNum % 30 === 0 ? 1 : 0),
+        }));
+      }
+      // Step planet weather cycle every tick
+      setWeather((wPrev) => stepWeather(wPrev, 0.5, ctx.planet.atmosphere.hazardLevel, tickNum + ctx.planet.seed));
+      // Step full 10-vital Survival + Base Shelter Protection + AEGIS daemon bonuses
+      const aegisBonus = prevDaemons.filter((d) => d.squad === 'Aegis' && d.enabled).length;
+      const { viewMode: vm, telemetry: tel, shelterReport: shelter, weather: wx } = ctx;
+      setSurvival((sv) => {
+        const stepped = stepSurvival(sv, {
+          dt: 0.5,
+          inSafeZone: vm === 'cabin' || vm === 'orbit' || vm === 'atlas' || tel.inSafeZone || shelter.isEnclosed,
+          shelterPct: shelter.protectionPct,
+          hasOxygenUnit: shelter.hasOxygenUnit,
+          hasMedPod: shelter.hasMedPod,
+          weather: wx,
+          hazardLevel: ctx.planet.atmosphere.hazardLevel,
+          shieldRating: ctx.stats.shieldRating,
+          daemonBoost: aegisBonus * 0.25,
+          sprinting: tel.sprinting,
+          flying: tel.locomotionMode === 'fly',
+        });
+        return {
+          ...stepped,
+          health: Math.min(stepped.maxHealth, stepped.health + res.healthDelta),
+          shield: Math.min(stepped.maxShield, stepped.shield + res.shieldDelta),
+          oxygen: Math.min(100, stepped.oxygen + res.oxygenDelta),
+          ammo: Math.min(stepped.maxAmmo, stepped.ammo + res.ammoDelta),
+        };
+      });
+      if (res.shouldCheckpoint) ctx.saveCurrentState(true);
     }, 500);
     return () => window.clearInterval(id);
-  }, [phase, viewMode, telemetry.inSafeZone, telemetry.sprinting, telemetry.locomotionMode, shelterReport, weather, miningOps.length, basePower.uplinkBonus]);
+  }, [phase]);
 
   // Actions
   const handleStart = useCallback(() => {
