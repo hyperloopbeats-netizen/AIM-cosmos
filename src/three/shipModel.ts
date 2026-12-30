@@ -378,7 +378,7 @@ export function createAetherShipModel(anisotropy = 4): ShipModelHandles {
     (Object.keys(upgradeModules) as UpgradeId[]).forEach((id) => {
       const lvl = upgrades[id] ?? 0;
       upgradeModules[id].visible = lvl > 0;
-      const s = 0.85 + Math.min(5, lvl) * 0.08;
+      const s = 0.85 + Math.min(8, lvl) * 0.08;
       upgradeModules[id].scale.setScalar(s);
     });
   };

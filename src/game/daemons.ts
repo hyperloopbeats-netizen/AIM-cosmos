@@ -166,15 +166,16 @@ export function stepDaemons(daemons: DaemonState[], ctx: DaemonTickContext): Dae
         lastOutput = `g=${ctx.planet.gravityG.toFixed(2)}`;
         break;
       case 'd08':
-        fuelDelta += 2;
-        lastOutput = '+2 fuel';
+        // Trace recovery only: fuel comes mainly from fuel cells and refuelling now.
+        fuelDelta += 0.3;
+        lastOutput = '+0.3 fuel';
         break;
       case 'd09':
         lastOutput = 'Helm steady';
         break;
       case 'd10':
-        fuelDelta += 1;
-        lastOutput = 'Cap charged';
+        fuelDelta += 0.2;
+        lastOutput = 'Cap charged (+0.2 fuel)';
         break;
       case 'd11':
         xpDelta += 1;
