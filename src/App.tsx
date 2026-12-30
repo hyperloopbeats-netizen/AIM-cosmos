@@ -46,6 +46,7 @@ import {
 import { parseShipBlueprint } from './game/shipDsl';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
 import { landingCheck, landingRefusal } from './game/landingRules';
+import { effectiveHazard, threatProfile } from './game/difficulty';
 import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
@@ -303,6 +304,8 @@ export default function App() {
   const planets = useMemo(() => getBodiesForSun(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
   const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
   const planet = planets[safePlanetIndex] ?? planets[0];
+  // Danger grows with distance from home, star heat and the world's own hazard.
+  const threat = useMemo(() => threatProfile(planet, sun.spectralClass), [planet, sun.spectralClass]);
 
   const activeTerrain = terrainOverride ?? planet.terrain;
   const activeAtmosphere = atmosphereOverride ?? planet.atmosphere;
@@ -636,8 +639,8 @@ export default function App() {
   );
 
   // Refs for stable WebGL callbacks without tearing down Three.js renderer
-  const callbacksStateRef = useRef({ stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry });
-  callbacksStateRef.current = { stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry };
+  const callbacksStateRef = useRef({ stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry, threat });
+  callbacksStateRef.current = { stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry, threat };
 
   const handleInteractPrompt = useCallback(
     (prompt: InteractionPrompt) => {
@@ -782,11 +785,13 @@ export default function App() {
       onTargetNode: (node) => setTargetNode(node),
       onTargetCreature: (target) => setTargetCreature(target),
       onOpenCrate: () => {
+        const lootMult = callbacksStateRef.current.threat?.lootMult ?? 1;
+        const crateCredits = Math.round(28 * lootMult);
         setRawStats((s) => ({
           ...s,
-          credits: s.credits + 28,
+          credits: s.credits + crateCredits,
           cratesLooted: (s.cratesLooted ?? 0) + 1,
-          researchXp: s.researchXp + 12,
+          researchXp: s.researchXp + Math.round(12 * lootMult),
         }));
         setCrafted((prev) => ({
           ...prev,
@@ -795,7 +800,7 @@ export default function App() {
           o2_canister: (prev.o2_canister ?? 0) + 1,
         }));
         setSurvival((prev) => ({ ...prev, ammo: Math.min(prev.maxAmmo, prev.ammo + 18) }));
-        showToast('Crate looted · +28 cr, +Medkit, +O₂, +Ammo');
+        showToast(`Crate looted · +${crateCredits} cr, +Medkit, +O₂, +Ammo`);
       },
       onWeaponFire: (ammoUsed) => {
         setSurvival((prev) => ({ ...prev, ammo: Math.max(0, prev.ammo - ammoUsed) }));
@@ -969,6 +974,7 @@ export default function App() {
   // restarted whenever telemetry (about every 0.14 s) or weather changes.
   const daemonCtxRef = useRef({
     speedMult: matrixBonuses.daemonSpeedMult,
+    hazard: effectiveHazard(planet, threat),
     planet,
     resources,
     stats,
@@ -988,6 +994,7 @@ export default function App() {
   });
   daemonCtxRef.current = {
     speedMult: matrixBonuses.daemonSpeedMult,
+    hazard: effectiveHazard(planet, threat),
     planet,
     resources,
     stats,
@@ -1082,7 +1089,7 @@ export default function App() {
         }));
       }
       // Step planet weather cycle every tick
-      setWeather((wPrev) => stepWeather(wPrev, 0.5, ctx.planet.atmosphere.hazardLevel, tickNum + ctx.planet.seed));
+      setWeather((wPrev) => stepWeather(wPrev, 0.5, ctx.hazard, tickNum + ctx.planet.seed));
       // Step full 10-vital Survival + Base Shelter Protection + AEGIS daemon bonuses
       const aegisBonus = prevDaemons.filter((d) => d.squad === 'Aegis' && d.enabled).length;
       const { viewMode: vm, telemetry: tel, shelterReport: shelter, weather: wx } = ctx;
@@ -1094,7 +1101,8 @@ export default function App() {
           hasOxygenUnit: shelter.hasOxygenUnit,
           hasMedPod: shelter.hasMedPod,
           weather: wx,
-          hazardLevel: ctx.planet.atmosphere.hazardLevel,
+          // Threat tier adds to the world's own hazard (danger grows with distance).
+          hazardLevel: ctx.hazard,
           shieldRating: ctx.stats.shieldRating,
           daemonBoost: aegisBonus * 0.25,
           sprinting: tel.sprinting,
