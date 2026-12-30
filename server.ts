@@ -33,6 +33,22 @@ import {
   type EnvoyAnswer,
   type EnvoyContext,
 } from './src/server/envoy.ts';
+import {
+  RateLimiter,
+  acceptOffer,
+  authPlayer,
+  board,
+  cancelOffer,
+  expireOffers,
+  mapNear,
+  postOffer,
+  registerPlayer,
+  removePlayer,
+  takeDeliveries,
+  updateBases,
+  type HubPlayer,
+} from './src/server/galaxyHub.ts';
+import { HubStore } from './src/server/hubStore.ts';
 
 dotenv.config();
 
@@ -293,6 +309,95 @@ app.post('/api/agents/envoy', async (req, res) => {
     req.body,
   );
   return sendResult(res, result);
+});
+
+// Shared galaxy, async multiplayer (roadmap item 23). Players join by choice from the Galaxy Hub screen.
+const hub = new HubStore(process.env.HUB_DATA_PATH || path.resolve(__dirname, 'data', 'hub.json'));
+const hubLimiter = new RateLimiter(90, 60_000);
+const joinLimiter = new RateLimiter(5, 3_600_000);
+
+function hubGuard(req: express.Request, res: express.Response): HubPlayer | null {
+  const now = Date.now();
+  if (!hubLimiter.allow(clientKey(req), now)) {
+    res.setHeader('Retry-After', '30');
+    res.status(429).json({ error: 'Too many requests. Try again in a moment.' });
+    return null;
+  }
+  hub.set(expireOffers(hub.state, now));
+  const auth = req.get('authorization') ?? '';
+  const player = authPlayer(hub.state, auth.startsWith('Bearer ') ? auth.slice(7) : '');
+  if (!player) {
+    res.status(401).json({ error: 'Join the shared galaxy first.' });
+    return null;
+  }
+  return player;
+}
+
+function hubSend<T extends object>(res: express.Response, r: ({ state: typeof hub.state } & T) | { error: string }, pick: (r: T) => object) {
+  if ('error' in r) return res.status(400).json({ error: r.error });
+  hub.set(r.state);
+  return res.json(pick(r));
+}
+
+app.post('/api/hub/register', (req, res) => {
+  const now = Date.now();
+  if (!joinLimiter.allow(clientKey(req), now)) return res.status(429).json({ error: 'Too many new players from here. Try again later.' });
+  const r = registerPlayer(hub.state, now);
+  if ('error' in r) return res.status(503).json({ error: r.error });
+  hub.set(r.state);
+  return res.json({ token: r.token, callsign: r.player.callsign });
+});
+
+app.get('/api/hub/me', (req, res) => {
+  const p = hubGuard(req, res);
+  if (p) res.json({ callsign: p.callsign, bases: p.bases.length });
+});
+
+app.delete('/api/hub/me', (req, res) => {
+  const p = hubGuard(req, res);
+  if (!p) return;
+  hub.set(removePlayer(hub.state, p.id));
+  res.json({ ok: true });
+});
+
+app.put('/api/hub/bases', (req, res) => {
+  const p = hubGuard(req, res);
+  if (p) hubSend(res, updateBases(hub.state, p.id, req.body?.bases, Date.now()), (r) => ({ count: r.count }));
+});
+
+app.get('/api/hub/map', (req, res) => {
+  const p = hubGuard(req, res);
+  if (!p) return;
+  const n = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  res.json({ bases: mapNear(hub.state, p.id, n(req.query.x, 0), n(req.query.y, 0), n(req.query.r, 300)) });
+});
+
+app.get('/api/hub/board', (req, res) => {
+  const p = hubGuard(req, res);
+  if (p) res.json({ offers: board(hub.state, p.id, Date.now()) });
+});
+
+app.post('/api/hub/offers', (req, res) => {
+  const p = hubGuard(req, res);
+  if (p) hubSend(res, postOffer(hub.state, p.id, req.body, Date.now()), (r) => ({ offer: { id: r.offer.id } }));
+});
+
+app.post('/api/hub/offers/:id/accept', (req, res) => {
+  const p = hubGuard(req, res);
+  if (p) hubSend(res, acceptOffer(hub.state, p.id, req.params.id, Date.now()), (r) => ({ receive: r.receive, pay: r.pay }));
+});
+
+app.post('/api/hub/offers/:id/cancel', (req, res) => {
+  const p = hubGuard(req, res);
+  if (p) hubSend(res, cancelOffer(hub.state, p.id, req.params.id, Date.now()), () => ({ ok: true }));
+});
+
+app.post('/api/hub/deliveries/take', (req, res) => {
+  const p = hubGuard(req, res);
+  if (!p) return;
+  const r = takeDeliveries(hub.state, p.id);
+  hub.set(r.state);
+  res.json({ deliveries: r.deliveries });
 });
 
 app.get('/api/health', (_req, res) => {

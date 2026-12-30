@@ -87,6 +87,8 @@ import {
 } from './game/crew';
 import { daemonLevel } from './game/daemonOps';
 import { ShipCombatModal } from './components/ShipCombatModal';
+import { HubModal } from './components/HubModal';
+import { applyItem, hubApi, itemLabel, loadIdentity, saveIdentity, type HubIdentity, type HubItem } from './game/hubClient';
 import {
   beltStrike,
   cargoTaken,
@@ -1275,6 +1277,40 @@ export default function App() {
     setEncounter((cur) => cur ?? enc);
     cosmosAudio.playWarp();
   }, []);
+  // Shared galaxy (roadmap item 23): opt-in identity kept in this browser, and deliveries collected once a minute.
+  const [hubIdentity, setHubIdentity] = useState<HubIdentity | null>(() => loadIdentity());
+  const handleHubIdentity = useCallback((id: HubIdentity | null) => {
+    saveIdentity(id);
+    setHubIdentity(id);
+  }, []);
+  const applyHubItem = useCallback(
+    (item: HubItem, sign: 1 | -1, why: string) => {
+      if (item.kind === 'credits') setRawStats((st) => ({ ...st, credits: applyItem(item, sign, resources, st.credits).credits }));
+      else setResources((r) => applyItem(item, sign, r, 0).resources);
+      showToast(why);
+    },
+    [resources, showToast]
+  );
+  useEffect(() => {
+    if (!hubIdentity || phase !== 'playing') return;
+    let stopped = false;
+    const collect = async () => {
+      try {
+        const { deliveries } = await hubApi.deliveries(hubIdentity.token);
+        if (stopped) return;
+        for (const d of deliveries) applyHubItem(d.item, 1, `${d.reason}: +${itemLabel(d.item)}`);
+      } catch {
+        /* offline or the hub is down: try again next time */
+      }
+    };
+    void collect();
+    const id = window.setInterval(collect, 60_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [hubIdentity, phase, applyHubItem]);
+
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
     (action: CombatAction) => {
@@ -2782,6 +2818,20 @@ export default function App() {
       )}
 
       {phase === 'playing' && activeDrawer === 'crew' && <CrewModal crew={crew} onClose={() => setActiveDrawer(null)} />}
+
+      {phase === 'playing' && activeDrawer === 'hub' && (
+        <HubModal
+          identity={hubIdentity}
+          onIdentity={handleHubIdentity}
+          bases={baseRecords}
+          systemX={systemX}
+          systemY={systemY}
+          resources={resources}
+          credits={rawStats.credits}
+          onApplyItem={applyHubItem}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
 
       {phase === 'playing' && encounter && (
         <ShipCombatModal
