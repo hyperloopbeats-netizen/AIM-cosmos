@@ -4,6 +4,12 @@ class CosmosAudioEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private droneGain: GainNode | null = null;
+  private droneOscs: OscillatorNode[] = [];
+  private droneFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+  /** Drone loudness for the current world's soundscape (roadmap item 17). */
+  private droneLevel = 0.032;
+  private windLevel = 0;
 
   public isMuted(): boolean {
     return this.muted;
@@ -12,7 +18,10 @@ class CosmosAudioEngine {
   public setMuted(m: boolean): void {
     this.muted = m;
     if (this.droneGain && this.ctx) {
-      this.droneGain.gain.setTargetAtTime(m ? 0 : 0.032, this.ctx.currentTime, 0.15);
+      this.droneGain.gain.setTargetAtTime(m ? 0 : this.droneLevel, this.ctx.currentTime, 0.15);
+    }
+    if (this.windGain && this.ctx) {
+      this.windGain.gain.setTargetAtTime(m ? 0 : this.windLevel, this.ctx.currentTime, 0.15);
     }
   }
 
@@ -58,6 +67,49 @@ class CosmosAudioEngine {
     osc1.start();
     osc2.start();
     this.droneGain = gain;
+    this.droneOscs = [osc1, osc2];
+    this.droneFilter = filter;
+
+    // Wind: looped filtered noise, silent until a soundscape asks for it.
+    const len = ctx.sampleRate * 2;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      last = last * 0.97 + (Math.random() * 2 - 1) * 0.03;
+      data[i] = last * 6;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    noise.loop = true;
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 420;
+    windFilter.Q.value = 0.6;
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0;
+    noise.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(ctx.destination);
+    noise.start();
+    this.windGain = windGain;
+  }
+
+  /**
+   * Retunes the ambient drone for a world: pitch from its biome, a muffled or
+   * bright tone from its air pressure, and wind that rises in storms.
+   */
+  public setSoundscape(s: { lowHz: number; highHz: number; filterHz: number; gain: number; wind: number }): void {
+    this.droneLevel = Math.max(0, Math.min(0.06, s.gain));
+    this.windLevel = Math.max(0, Math.min(1, s.wind)) * 0.035;
+    const ctx = this.ctx;
+    if (!ctx || !this.droneGain) return;
+    const t = ctx.currentTime;
+    this.droneOscs[0]?.frequency.setTargetAtTime(s.lowHz, t, 1.2);
+    this.droneOscs[1]?.frequency.setTargetAtTime(s.highHz, t, 1.2);
+    this.droneFilter?.frequency.setTargetAtTime(s.filterHz, t, 1.2);
+    this.droneGain.gain.setTargetAtTime(this.muted ? 0 : this.droneLevel, t, 1.2);
+    this.windGain?.gain.setTargetAtTime(this.muted ? 0 : this.windLevel, t, 1.2);
   }
 
   public playClick(): void {

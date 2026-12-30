@@ -303,6 +303,8 @@ export class CosmosWorldEngine {
   // Lights
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
+  /** 0 in full night, 1 in full day, from the planet's climate (roadmap item 17). */
+  private daylight = 1;
   private rimLight: THREE.DirectionalLight;
   private sunPointLight: THREE.PointLight;
 
@@ -1109,8 +1111,7 @@ export class CosmosWorldEngine {
       this.scene.background = mistZenith;
       this.scene.fog = new THREE.FogExp2(mistHorizon.getHex(), Math.min(0.0011, optics.fogDensity * 0.22));
       this.sunPointLight.intensity = 0;
-      this.keyLight.intensity = 2.45;
-      this.hemiLight.intensity = 0.96;
+      this.applyDaylight();
       this.hemiLight.color.set(optics.skyHorizonHex).lerp(new THREE.Color(0xffffff), 0.42);
     } else {
       this.scene.background = new THREE.Color(0x04070e);
@@ -1119,6 +1120,19 @@ export class CosmosWorldEngine {
       this.keyLight.intensity = this.viewMode === 'cabin' ? 1.3 : 0.78;
       this.hemiLight.intensity = 0.72;
     }
+  }
+
+  /** Dims the surface lights toward night; never fully dark, so the player can still see. */
+  public setDaylight(f: number): void {
+    const next = Math.max(0, Math.min(1, Number.isFinite(f) ? f : 1));
+    if (Math.abs(next - this.daylight) < 0.01) return;
+    this.daylight = next;
+    if (this.viewMode === 'surface' && !this.isTitle) this.applyDaylight();
+  }
+
+  private applyDaylight(): void {
+    this.keyLight.intensity = 2.45 * (0.22 + 0.78 * this.daylight);
+    this.hemiLight.intensity = 0.96 * (0.42 + 0.58 * this.daylight);
   }
 
   private syncBuildGhost(): void {

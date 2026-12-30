@@ -82,6 +82,10 @@ interface HudShellProps {
   targetCreature: CombatTargetHUD | null;
   survival: SurvivalState;
   weather?: WeatherState;
+  /** Local time, season and temperature change (roadmap item 17). */
+  climateLine?: string;
+  /** A storm warning, when one is due. */
+  forecast?: string;
   shelter?: BaseProtectionReport;
   isRenewablePlanet?: boolean;
   weaponAttackLevel: number;
@@ -177,6 +181,8 @@ export function HudShell({
   targetCreature,
   survival,
   weather,
+  climateLine,
+  forecast,
   shelter,
   isRenewablePlanet,
   weaponAttackLevel,
@@ -501,6 +507,8 @@ export function HudShell({
                       <CloudLightning className="w-3 h-3" /> {weather.label}
                     </div>
                   )}
+                  {climateLine && <div className="text-sky-200/80 text-[9.5px]">{climateLine}</div>}
+                  {forecast && <div className="text-rose-300 text-[9.5px]">{forecast}</div>}
                   {chunkKey && (
                     <div
                       data-testid="scanner-causal-row"
