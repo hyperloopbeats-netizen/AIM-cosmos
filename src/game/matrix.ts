@@ -6,6 +6,7 @@ import type {
   ShipStats,
 } from './types';
 import { hashCoords, createRng } from './universe';
+import { keystoneAt } from './keystones';
 
 export const MATRIX_SIZE = 100; // 100 x 100 = 10,000 progressive items
 
@@ -122,43 +123,25 @@ export function getMatrixCell(row: number, col: number): MatrixCell {
       ? `+${bonusValue} Max Hull`
       : `+${bonusValue} Credits`;
 
-  // Gradual task prerequisite
-  let taskMetric: MatrixCell['taskMetric'] = 'unlockedCount';
-  let taskTarget = 0;
-  let taskLabel = 'Starter item — ready';
-
-  if (tier === 1 && dist <= 3) {
-    taskMetric = 'unlockedCount';
-    taskTarget = 0;
-    taskLabel = 'No prerequisite';
-  } else if (tier <= 2) {
-    taskMetric = 'nodesMined';
-    taskTarget = Math.min(10, Math.floor(dist / 3));
-    taskLabel = `Mine ${taskTarget} resource nodes`;
-  } else if (tier <= 4) {
-    taskMetric = 'planetsLanded';
-    taskTarget = Math.max(1, tier - 1);
-    taskLabel = `Land on ${taskTarget} planets`;
-  } else if (tier <= 6) {
-    taskMetric = 'systemsVisited';
-    taskTarget = tier - 2;
-    taskLabel = `Visit ${taskTarget} star systems`;
-  } else if (tier <= 8) {
-    taskMetric = 'floraScanned';
-    taskTarget = tier;
-    taskLabel = `Scan ${taskTarget} flora specimens`;
-  } else {
-    taskMetric = 'unlockedCount';
-    taskTarget = (tier - 1) * 8;
-    taskLabel = `Unlock ${taskTarget} matrix items`;
+  // Gradual task prerequisite, drawn from everything the game now counts.
+  let task = pickTask(tier, dist, r, c);
+  const keystone = keystoneAt(r, c);
+  let name2 = name;
+  let xpCost = dist === 0 ? 0 : Math.round(8 + tier * tier * 6);
+  if (keystone) {
+    name2 = keystone.name;
+    xpCost = Math.round(xpCost * 3 + 40);
+    for (const k of Object.keys(cost) as ResourceId[]) cost[k] = Math.round((cost[k] ?? 0) * 1.5);
+    task = keystoneTask(tier);
   }
+  const { taskMetric, taskTarget, taskLabel } = task;
 
   return {
     row: r,
     col: c,
     id: cellId(r, c),
     code,
-    name,
+    name: name2,
     discipline,
     tier,
     cost,
@@ -168,7 +151,53 @@ export function getMatrixCell(row: number, col: number): MatrixCell {
     taskLabel,
     taskMetric,
     taskTarget,
+    xpCost,
+    ...(keystone ? { keystoneLabel: keystone.label } : {}),
   };
+}
+
+interface CellTask {
+  taskMetric: MatrixCell['taskMetric'];
+  taskTarget: number;
+  taskLabel: string;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function pickTask(tier: number, dist: number, r: number, c: number): CellTask {
+  const alt = (r + c) % 2 === 0;
+  if (tier === 1 && dist <= 3) return { taskMetric: 'unlockedCount', taskTarget: 0, taskLabel: 'No prerequisite' };
+  if (tier <= 2) {
+    const n = Math.min(10, Math.floor(dist / 3));
+    return { taskMetric: 'nodesMined', taskTarget: n, taskLabel: `Mine ${plural(n, 'resource node', 'resource nodes')}` };
+  }
+  if (tier === 3) {
+    return alt
+      ? { taskMetric: 'creaturesDefeated', taskTarget: 4, taskLabel: 'Defeat 4 creatures' }
+      : { taskMetric: 'cratesLooted', taskTarget: 3, taskLabel: 'Loot 3 supply crates' };
+  }
+  if (tier === 4) return { taskMetric: 'planetsLanded', taskTarget: 3, taskLabel: 'Land on 3 planets' };
+  if (tier <= 6) {
+    if (alt) return { taskMetric: 'systemsVisited', taskTarget: tier - 2, taskLabel: `Visit ${tier - 2} star systems` };
+    return c % 3 === 0
+      ? { taskMetric: 'beltRuns', taskTarget: tier - 3, taskLabel: `Prospect a belt ${plural(tier - 3, 'time', 'times')}` }
+      : { taskMetric: 'unitsSold', taskTarget: (tier - 3) * 40, taskLabel: `Sell ${(tier - 3) * 40} units at trade terminals` };
+  }
+  if (tier <= 8) {
+    if (alt) return { taskMetric: 'floraScanned', taskTarget: tier, taskLabel: `Scan ${tier} flora specimens` };
+    return c % 3 === 0
+      ? { taskMetric: 'gasGiantsSkimmed', taskTarget: tier - 5, taskLabel: `Skim gas giants ${plural(tier - 5, 'time', 'times')}` }
+      : { taskMetric: 'moonLandings', taskTarget: tier - 5, taskLabel: `Land on moons ${plural(tier - 5, 'time', 'times')}` };
+  }
+  return { taskMetric: 'unlockedCount', taskTarget: (tier - 1) * 8, taskLabel: `Unlock ${(tier - 1) * 8} matrix items` };
+}
+
+/** Keystones ask for a bigger feat than the nodes around them. */
+function keystoneTask(tier: number): CellTask {
+  if (tier <= 2) return { taskMetric: 'nodesMined', taskTarget: 8, taskLabel: 'Mine 8 resource nodes' };
+  if (tier <= 4) return { taskMetric: 'creaturesDefeated', taskTarget: 10, taskLabel: 'Defeat 10 creatures' };
+  if (tier <= 6) return { taskMetric: 'systemsVisited', taskTarget: 6, taskLabel: 'Visit 6 star systems' };
+  return { taskMetric: 'floraScanned', taskTarget: 14, taskLabel: 'Scan 14 flora specimens' };
 }
 
 export type CellStatus = 'unlocked' | 'available' | 'locked';
@@ -195,7 +224,7 @@ export function isAdjacentOrOrigin(row: number, col: number, unlocked: Set<strin
 export function meetsTask(cell: MatrixCell, stats: ShipStats, unlockedCount: number): boolean {
   if (cell.taskTarget <= 0) return true;
   if (cell.taskMetric === 'unlockedCount') return unlockedCount >= cell.taskTarget;
-  return stats[cell.taskMetric] >= cell.taskTarget;
+  return (stats[cell.taskMetric] ?? 0) >= cell.taskTarget;
 }
 
 export function canAffordCell(cell: MatrixCell, resources: ResourceBag): boolean {
@@ -218,6 +247,7 @@ export function getCellStatus(
   const cell = getMatrixCell(row, col);
   if (!meetsTask(cell, stats, unlocked.size)) return 'locked';
   if (!canAffordCell(cell, resources)) return 'locked';
+  if ((stats.researchXp ?? 0) < cell.xpCost) return 'locked';
   return 'available';
 }
 

@@ -90,6 +90,8 @@ interface HudShellProps {
   prompt: InteractionPrompt | null;
   buildMode: boolean;
   selectedStructureKind: StructureKind;
+  /** Structures that need a matrix keystone first. */
+  lockedStructures?: StructureKind[];
   buildValid: boolean;
   buildReason: string;
   buildSnapped?: boolean;
@@ -183,6 +185,7 @@ export function HudShell({
   prompt,
   buildMode,
   selectedStructureKind,
+  lockedStructures = [],
   buildValid,
   buildReason,
   buildSnapped = false,
@@ -889,10 +892,13 @@ export function HudShell({
 
             <div className="flex items-center gap-1.5 overflow-x-auto cosmos-scroll">
               {filteredParts.map((bp) => {
-                const affordable = canAffordStructure(bp.kind, resources);
-                const costText = Object.entries(bp.cost)
-                  .map(([k, v]) => `${(k as ResourceId).slice(0, 2)} ${v}`)
-                  .join(' · ');
+                const locked = lockedStructures.includes(bp.kind);
+                const affordable = !locked && canAffordStructure(bp.kind, resources);
+                const costText = locked
+                  ? 'Needs keystone'
+                  : Object.entries(bp.cost)
+                      .map(([k, v]) => `${(k as ResourceId).slice(0, 2)} ${v}`)
+                      .join(' · ');
                 return (
                   <button
                     key={bp.kind}

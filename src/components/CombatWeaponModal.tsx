@@ -19,6 +19,8 @@ interface CombatWeaponModalProps {
   resources: ResourceBag;
   creaturesDefeated: number;
   onChangeWeaponMode: (mode: WeaponFireMode) => void;
+  /** Fire modes that need a matrix keystone first. */
+  lockedModes?: WeaponFireMode[];
   onUpgradeWeaponTier: () => void;
   onUpgradeWeaponStat: (stat: 'damage' | 'fireRate' | 'crit') => void;
   onBuildTurret: () => void;
@@ -40,6 +42,7 @@ export function CombatWeaponModal({
   resources,
   creaturesDefeated,
   onChangeWeaponMode,
+  lockedModes = [],
   onUpgradeWeaponTier,
   onUpgradeWeaponStat,
   onBuildTurret,
@@ -158,7 +161,9 @@ export function CombatWeaponModal({
                       }`}
                     >
                       <div className="text-xs font-semibold">{m.label}</div>
-                      <div className="text-[10px] text-slate-400">{m.note}</div>
+                      <div className="text-[10px] text-slate-400">
+                        {lockedModes.includes(m.id) ? 'Locked: research its keystone in the matrix' : m.note}
+                      </div>
                     </button>
                   ))}
                 </div>

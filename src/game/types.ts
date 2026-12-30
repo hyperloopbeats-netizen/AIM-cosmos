@@ -330,7 +330,23 @@ export interface MatrixCell {
   bonusType: 'mining' | 'cargo' | 'warp' | 'hull' | 'daemon' | 'research' | 'credits';
   bonusValue: number;
   taskLabel: string;
-  taskMetric: 'systemsVisited' | 'planetsLanded' | 'floraScanned' | 'nodesMined' | 'unlockedCount' | 'researchXp';
+  taskMetric:
+    | 'systemsVisited'
+    | 'planetsLanded'
+    | 'floraScanned'
+    | 'nodesMined'
+    | 'unlockedCount'
+    | 'researchXp'
+    | 'creaturesDefeated'
+    | 'cratesLooted'
+    | 'unitsSold'
+    | 'beltRuns'
+    | 'moonLandings'
+    | 'gasGiantsSkimmed';
+  /** Research XP spent to unlock this node (roadmap item 13). */
+  xpCost: number;
+  /** Set on keystone nodes: what the keystone unlocks. */
+  keystoneLabel?: string;
   taskTarget: number;
 }
 
