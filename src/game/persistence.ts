@@ -2,6 +2,7 @@ import { sanitizeMarket } from './market';
 import { createCodex, sanitizeCodex } from './codex';
 import { createLogistics, sanitizeLogistics } from './logistics';
 import { createFactionState, sanitizeFactionState } from './factions';
+import { sanitizeEcology } from './ecosystems';
 import type { ResourceBag, SaveData, ShipStats, UpgradeId } from './types';
 import { DEFAULT_SHIP_BLUEPRINT } from './shipDsl';
 import { createInitialCraftedInventory, createInitialSurvival } from './survival';
@@ -117,6 +118,7 @@ export function createDefaultSave(): SaveData {
     codex: createCodex(),
     logistics: createLogistics(),
     factions: createFactionState(),
+    ecology: {},
   };
 }
 
@@ -164,6 +166,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     codex: sanitizeCodex(parsed.codex),
     logistics: sanitizeLogistics(parsed.logistics),
     factions: sanitizeFactionState(parsed.factions),
+    ecology: sanitizeEcology(parsed.ecology),
   };
 }
 

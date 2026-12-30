@@ -442,6 +442,8 @@ export interface SaveData {
   logistics?: import('./logistics').LogisticsState;
   /** Standing and contracts with each faction (roadmap item 15). */
   factions?: import('./factions').FactionState;
+  /** Wildlife populations on each planet visited (roadmap item 18). */
+  ecology?: import('./ecosystems').EcologyState;
 }
 
 export interface SurfaceNodeHUD {

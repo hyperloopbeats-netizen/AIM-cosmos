@@ -55,6 +55,7 @@ import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll
 import { TradeTerminalModal } from './components/TradeTerminalModal';
 import { LogisticsModal } from './components/LogisticsModal';
 import { FactionsModal } from './components/FactionsModal';
+import { describeEcology, ecologyFor, levelOf, recordHunt, spawnCounts, type EcologyState } from './game/ecosystems';
 import {
   climateAt,
   forecastWarning,
@@ -280,6 +281,8 @@ export default function App() {
   const climateClockRef = useRef(0);
   const [climate, setClimate] = useState<ClimateNow | null>(null);
   const warnedSpellRef = useRef<string | null>(null);
+  const seasonRef = useRef<ClimateNow['season'] | undefined>(undefined);
+  seasonRef.current = climate?.season;
 
   // System 2: AEGIS-COMBAT Weapon & Threat state
   const [weapon, setWeapon] = useState<WeaponState>(
@@ -465,6 +468,10 @@ export default function App() {
   const [codex, setCodex] = useState<CodexState>(() => initialSave.codex ?? createCodex());
   const [logistics, setLogistics] = useState<LogisticsState>(() => initialSave.logistics ?? createLogistics());
   const [factions, setFactions] = useState<FactionState>(() => initialSave.factions ?? createFactionState());
+  const [ecology, setEcology] = useState<EcologyState>(() => initialSave.ecology ?? {});
+  const ecologyRef = useRef(ecology);
+  ecologyRef.current = ecology;
+  const scarceWarnedRef = useRef(new Set<string>());
   const [sideMission, setSideMission] = useState<SideMission | null>(() =>
     isSideMission(initialSave.sideMission) ? initialSave.sideMission : null
   );
@@ -535,6 +542,7 @@ export default function App() {
         codex,
         logistics,
         factions,
+        ecology,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -557,7 +565,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, showToast,
     ]
   );
 
@@ -681,6 +689,7 @@ export default function App() {
       codex,
       logistics,
       factions,
+      ecology,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -696,7 +705,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -922,6 +931,17 @@ export default function App() {
         const curDef = callbacksStateRef.current;
         setCodex((c) => recordSpecies(c, spec, curDef.planet, 'defeated', Date.now()));
         setFactions((f) => applyStanding(f, factionHereRef.current, 'kill'));
+        const huntedEco = recordHunt(ecologyRef.current, curDef.planet.id, spec.tier, Date.now(), seasonRef.current);
+        ecologyRef.current = huntedEco;
+        setEcology(huntedEco);
+        const guildShare = huntedEco[curDef.planet.id];
+        const guildKey = spec.tier === 'small' ? 'grazer' : spec.tier === 'medium' ? 'predator' : 'apex';
+        const warnKey = `${curDef.planet.id}:${guildKey}`;
+        if (guildShare && levelOf(guildShare[guildKey]) === 'scarce' && !scarceWarnedRef.current.has(warnKey)) {
+          scarceWarnedRef.current.add(warnKey);
+          const label = guildKey === 'grazer' ? 'Grazers' : guildKey === 'predator' ? 'Predators' : 'Apex hunters';
+          showToast(`${label} on ${curDef.planet.name} are getting scarce. The food web will shift until they recover.`);
+        }
         recordWorldDelta(curDef.planet.id, 'kill', spec.id, spec.name, curDef.telemetry.playerDir);
         showToast(`Defeated ${spec.name} · +${spec.lootAmount} ${spec.lootResource} · ${partTxt}`);
       },
@@ -931,6 +951,9 @@ export default function App() {
         setTamedAnimals((prev) => [...prev, pet]);
         setCodex((c) => recordSpecies(c, spec, cur.planet, 'tamed', Date.now()));
         setFactions((f) => applyStanding(f, factionHereRef.current, 'tame'));
+        const tamedEco = recordHunt(ecologyRef.current, cur.planet.id, spec.tier, Date.now(), seasonRef.current, 'tame');
+        ecologyRef.current = tamedEco;
+        setEcology(tamedEco);
         setRawStats((prev) => ({ ...prev, researchXp: prev.researchXp + spec.xpReward * 2 }));
         recordWorldDelta(cur.planet.id, 'tame', spec.id, spec.name, cur.telemetry.playerDir);
         if (packBonusCount > 0) {
@@ -1044,6 +1067,14 @@ export default function App() {
     };
   }, [wasm, showToast, handleInteractPrompt, handlePlaceStructure]);
 
+  // Wildlife spawns follow each planet's populations, read when you arrive (roadmap item 18).
+  const creatureCounts = useMemo(
+    () => spawnCounts(ecologyFor(ecologyRef.current, planet.id, Date.now(), seasonRef.current)),
+    // Only a new planet respawns its creatures, so only the planet changes this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [planet.id]
+  );
+
   // Synchronize React state changes into live Three.js engine
   useEffect(() => {
     engineRef.current?.syncState({
@@ -1065,11 +1096,12 @@ export default function App() {
       selectedStructureKind,
       dslBlocks,
       worldDeltas,
+      creatureCounts,
     });
   }, [
     viewMode, phase, sun, planets, safePlanetIndex,
     activeTerrain, activeAtmosphere, activeFlora, upgrades, weapon, survival.ammo,
-    resources, placedStructures, buildMode, selectedStructureKind, dslBlocks, worldDeltas,
+    resources, placedStructures, buildMode, selectedStructureKind, dslBlocks, worldDeltas, creatureCounts,
   ]);
 
   // Continuous Daemon + Outpost Structure scheduler loop (2Hz).
@@ -2465,6 +2497,7 @@ export default function App() {
       {phase === 'playing' && activeDrawer === 'codex' && (
         <CodexModal
           codex={codex}
+          ecologyLine={`${planet.name}: ${describeEcology(ecologyFor(ecology, planet.id, Date.now(), climate?.season))}`}
           currentSystem={systemKeyOf(sun)}
           currentSystemName={system.name}
           onClose={() => setActiveDrawer(null)}

@@ -9,6 +9,8 @@ interface CodexModalProps {
   /** "x:y:sun" for where the ship is now. */
   currentSystem: string;
   currentSystemName: string;
+  /** Food web on the current planet (roadmap item 18). */
+  ecologyLine?: string;
   onClose: () => void;
 }
 
@@ -34,7 +36,7 @@ function formatWhen(at: number): string {
   return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
 
-export function CodexModal({ codex, currentSystem, currentSystemName, onClose }: CodexModalProps) {
+export function CodexModal({ codex, currentSystem, currentSystemName, ecologyLine, onClose }: CodexModalProps) {
   const [tab, setTab] = useState<Tab>('systems');
 
   const systems = useMemo(() => {
@@ -133,6 +135,9 @@ export function CodexModal({ codex, currentSystem, currentSystemName, onClose }:
 
           {tab === 'species' && (
             <>
+              {ecologyLine && (
+                <div className="bg-slate-900/70 border border-emerald-800/60 rounded px-3 py-2 text-emerald-200">{ecologyLine}</div>
+              )}
               {species.length === 0 && <p className="text-slate-400">No species yet. Defeat or tame a creature to log it.</p>}
               {species.map((sp) => (
                 <div key={`${sp.tier}:${sp.name}`} className="flex items-center justify-between gap-3 bg-slate-900/60 border border-slate-700/60 rounded px-3 py-2">
