@@ -358,6 +358,8 @@ export class CosmosWorldEngine {
   private activeChunk: LocalChunkData | null = null;
   private activeChunkKey = '';
   private worldDeltas: WorldDeltaStore | undefined = undefined;
+  /** Surface sphere radius for the current planet, from its world recipe. */
+  private planetRadius = PLANET_RADIUS;
   private upgrades: Record<UpgradeId, number> = {
     miningLaser: 0, cargoHold: 0, hullPlating: 0, warpDrive: 0, atmosShield: 0, bioScanner: 0,
   };
@@ -569,7 +571,7 @@ export class CosmosWorldEngine {
 
     // AETHER-01 parked squarely on top of the round planetoid (North Pole (0, PLANET_RADIUS, 0))
     this.surfaceShip = createAetherShipModel(this.renderer.capabilities.getMaxAnisotropy());
-    this.surfaceShip.root.position.set(0, PLANET_RADIUS, 0);
+    this.surfaceShip.root.position.set(0, this.planetRadius, 0);
     this.shipShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(13.5, 14.5),
       new THREE.MeshBasicMaterial({
@@ -580,7 +582,7 @@ export class CosmosWorldEngine {
       })
     );
     this.shipShadow.rotation.x = -Math.PI / 2;
-    this.shipShadow.position.set(0, PLANET_RADIUS + 0.05, 0);
+    this.shipShadow.position.set(0, this.planetRadius + 0.05, 0);
     // 3D Auto-Lock visual guides (snap ring, anchor link line, elevation drop-line)
     const snapRingGeo = new THREE.RingGeometry(0.58, 0.92, 28);
     snapRingGeo.rotateX(-Math.PI / 2);
@@ -757,13 +759,13 @@ export class CosmosWorldEngine {
     tangent.addScaledVector(this.playerDir, -tangent.dot(this.playerDir));
     if (tangent.lengthSq() < 0.01) tangent.set(1, 0, 0);
     tangent.normalize();
-    this.playerDir.addScaledVector(tangent, 5.2 / PLANET_RADIUS).normalize();
+    this.playerDir.addScaledVector(tangent, 5.2 / this.planetRadius).normalize();
     this.playerFwd.copy(tangent).negate().normalize();
     this.projectForwardTangent();
     this.playerAlt = 2.05;
     this.playerVelY = 0;
     this.playerGrounded = true;
-    this.spawnBurst(this.playerDir.clone().multiplyScalar(PLANET_RADIUS + 1.4), 18);
+    this.spawnBurst(this.playerDir.clone().multiplyScalar(this.planetRadius + 1.4), 18);
   }
 
   public toggleAutoSnap(): void {
@@ -793,12 +795,12 @@ export class CosmosWorldEngine {
       this.resources,
       powerGen >= powerUsed,
       preferredKind,
-      PLANET_RADIUS
+      this.planetRadius
     );
     if (!action) return null;
     const dir = new THREE.Vector3(action.dir[0], action.dir[1], action.dir[2]).normalize();
     const h = this.activeTerrain ? samplePlanetoidHeight(dir.x, dir.y, dir.z, this.activeTerrain) : 0;
-    this.spawnBurst(dir.clone().multiplyScalar(PLANET_RADIUS + h + action.elevation + 1.1), 16);
+    this.spawnBurst(dir.clone().multiplyScalar(this.planetRadius + h + action.elevation + 1.1), 16);
     cosmosAudio.playBuildPlace();
     this.callbacks.onPlaceStructure?.(
       action.kind,
@@ -930,8 +932,8 @@ export class CosmosWorldEngine {
   }
 
   public resetSurfaceSpawnAtShipRamp(): void {
-    this.playerDir.set(0, PLANET_RADIUS, 15.6).normalize();
-    this.playerFwd.set(0, 15.6, -PLANET_RADIUS).normalize();
+    this.playerDir.set(0, this.planetRadius, 15.6).normalize();
+    this.playerFwd.set(0, 15.6, -this.planetRadius).normalize();
     this.projectForwardTangent();
     this.playerAlt = 2.05;
     this.playerPitch = 0.02;
@@ -955,7 +957,7 @@ export class CosmosWorldEngine {
 
   private placeObjectOnSphere(obj: THREE.Object3D, dir: THREE.Vector3, radialOffset: number, yawRad = 0): void {
     const unit = _v1.copy(dir).normalize();
-    const r = PLANET_RADIUS + (this.activeTerrain ? samplePlanetoidHeight(unit.x, unit.y, unit.z, this.activeTerrain) : 0) + radialOffset;
+    const r = this.planetRadius + (this.activeTerrain ? samplePlanetoidHeight(unit.x, unit.y, unit.z, this.activeTerrain) : 0) + radialOffset;
     obj.position.copy(unit).multiplyScalar(r);
     _quat.setFromUnitVectors(WORLD_UP, unit);
     if (yawRad !== 0) {
@@ -1147,7 +1149,7 @@ export class CosmosWorldEngine {
       if (len > 0.75 && len < 1.35) {
         this.placeObjectOnSphere(mesh, new THREE.Vector3(s.x, s.y, s.z), elev, s.rotationY);
       } else {
-        const mappedDir = new THREE.Vector3(s.x, PLANET_RADIUS, s.z).normalize();
+        const mappedDir = new THREE.Vector3(s.x, this.planetRadius, s.z).normalize();
         this.placeObjectOnSphere(mesh, mappedDir, elev, s.rotationY);
       }
       this.structureMeshes.set(s.id, mesh);
@@ -1286,6 +1288,10 @@ export class CosmosWorldEngine {
     flora: FloraConfig,
     keepPlayerPos: boolean
   ): void {
+    // Each planet has its own size now. Re-seat the parked ship on the new sphere.
+    this.planetRadius = planet.surfaceRadiusM ?? PLANET_RADIUS;
+    this.surfaceShip.root.position.set(0, this.planetRadius, 0);
+    this.shipShadow.position.set(0, this.planetRadius + 0.05, 0);
     const keep = new Set<THREE.Object3D>([
       this.miningBeam,
       this.tameLaserBeam,
@@ -1523,7 +1529,7 @@ export class CosmosWorldEngine {
     });
 
     // 2a. Global 20x planetoid sphere (seamless continents, towering mountains & deep lakes across the entire globe)
-    const planetGeo = new THREE.SphereGeometry(PLANET_RADIUS, 72, 48);
+    const planetGeo = new THREE.SphereGeometry(this.planetRadius, 72, 48);
     const posAttr = planetGeo.attributes.position as THREE.BufferAttribute;
     const colors = new Float32Array(posAttr.count * 3);
     for (let i = 0; i < posAttr.count; i++) {
@@ -1538,7 +1544,7 @@ export class CosmosWorldEngine {
       const polar = Math.acos(Math.max(-1, Math.min(1, ny)));
       // Slightly recess under the high-res local polar cap so zero z-fighting occurs
       const recess = polar < 0.34 ? -1.1 : 0;
-      const r = PLANET_RADIUS + h + recess;
+      const r = this.planetRadius + h + recess;
       posAttr.setXYZ(i, nx * r, ny * r, nz * r);
       colorVertex(nx, ny, nz, h, colors, i);
     }
@@ -1558,14 +1564,14 @@ export class CosmosWorldEngine {
     for (let i = 0; i < cPos.count; i++) {
       const gx = cPos.getX(i);
       const gz = cPos.getZ(i);
-      const len = Math.hypot(gx, PLANET_RADIUS, gz) || 1;
+      const len = Math.hypot(gx, this.planetRadius, gz) || 1;
       const nx = gx / len;
-      const ny = PLANET_RADIUS / len;
+      const ny = this.planetRadius / len;
       const nz = gz / len;
       const h = samplePlanetoidHeight(nx, ny, nz, terrain);
       const edgeFrac = Math.max(Math.abs(gx), Math.abs(gz)) / (capSpan * 0.5);
       const skirt = edgeFrac > 0.92 ? -((edgeFrac - 0.92) / 0.08) * 14 : 0;
-      const r = PLANET_RADIUS + h + skirt;
+      const r = this.planetRadius + h + skirt;
       cPos.setXYZ(i, nx * r, ny * r, nz * r);
       colorVertex(nx, ny, nz, h, cColors, i);
     }
@@ -1576,9 +1582,9 @@ export class CosmosWorldEngine {
     this.surfaceGroup.add(capMesh);
 
     // Shimmering translucent turquoise lake / ocean sphere wrapped cleanly inside planetoid basins
-    const seaR = PLANET_RADIUS + seaLevelY;
+    const seaR = this.planetRadius + seaLevelY;
     this.waterMat = null;
-    if (seaR > PLANET_RADIUS - 120) {
+    if (seaR > this.planetRadius - 120) {
       if (terrain.biome === 'volcanic') {
         const seaMesh = new THREE.Mesh(
           new THREE.SphereGeometry(seaR, 48, 32),
@@ -1602,7 +1608,7 @@ export class CosmosWorldEngine {
 
     // Glowing Fresnel atmosphere halo shell around the round planetoid
     const atmoHalo = new THREE.Mesh(
-      new THREE.SphereGeometry(PLANET_RADIUS * 1.13, 30, 22),
+      new THREE.SphereGeometry(this.planetRadius * 1.13, 30, 22),
       createPlanetAtmosphereRimMaterial(optics.skyHorizonHex, 0.42 + atmo.density * 0.4)
     );
     this.surfaceGroup.add(atmoHalo);
@@ -1615,12 +1621,12 @@ export class CosmosWorldEngine {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.cloudShell = new THREE.Mesh(new THREE.SphereGeometry(PLANET_RADIUS + 260, 24, 16), cloudMat);
+    this.cloudShell = new THREE.Mesh(new THREE.SphereGeometry(this.planetRadius + 260, 24, 16), cloudMat);
     this.surfaceGroup.add(this.cloudShell);
 
     // Single majestic planetary ring curving dramatically across the sky
     if (planet.hasRings) {
-      const rGeo = new THREE.RingGeometry(PLANET_RADIUS * 1.42, PLANET_RADIUS * 1.95, 72);
+      const rGeo = new THREE.RingGeometry(this.planetRadius * 1.42, this.planetRadius * 1.95, 72);
       rGeo.rotateX(Math.PI / 2.25);
       const rMesh = new THREE.Mesh(
         rGeo,
@@ -1677,7 +1683,7 @@ export class CosmosWorldEngine {
 
     treeSpecs.forEach((sp, i) => {
       const d = _v1.set(sp.dir[0], sp.dir[1], sp.dir[2]).normalize();
-      const r = PLANET_RADIUS + sp.height - 0.35;
+      const r = this.planetRadius + sp.height - 0.35;
       _dummy.position.copy(d).multiplyScalar(r);
       _quat.setFromUnitVectors(WORLD_UP, d);
       _yawQuat.setFromAxisAngle(WORLD_UP, sp.rotationY);
@@ -1708,7 +1714,7 @@ export class CosmosWorldEngine {
     );
     boulderSpecs.forEach((b, i) => {
       const d = _v1.set(b.dir[0], b.dir[1], b.dir[2]).normalize();
-      const r = PLANET_RADIUS + b.height - 0.25;
+      const r = this.planetRadius + b.height - 0.25;
       _dummy.position.copy(d).multiplyScalar(r);
       _quat.setFromUnitVectors(WORLD_UP, d);
       _dummy.quaternion.copy(_quat);
@@ -1725,7 +1731,7 @@ export class CosmosWorldEngine {
     for (let i = 0; i < spCount; i++) {
       const th = Math.acos(1 - 2 * ((i * 0.6180339) % 1));
       const ph = i * 2.3999632;
-      const r = PLANET_RADIUS + 2.5 + (i % 9) * 1.4;
+      const r = this.planetRadius + 2.5 + (i % 9) * 1.4;
       spPos[i * 3] = r * Math.sin(th) * Math.cos(ph);
       spPos[i * 3 + 1] = r * Math.cos(th);
       spPos[i * 3 + 2] = r * Math.sin(th) * Math.sin(ph);
@@ -1814,7 +1820,7 @@ export class CosmosWorldEngine {
       g.scale.setScalar(ns.scale);
       this.surfaceGroup.add(g);
 
-      const worldPos = d.clone().multiplyScalar(PLANET_RADIUS + ns.height + 0.85);
+      const worldPos = d.clone().multiplyScalar(this.planetRadius + ns.height + 0.85);
       const isDepletedByDelta = minedDeltaIds.has(String(ns.id));
       if (isDepletedByDelta) {
         g.visible = false;
@@ -2053,7 +2059,7 @@ export class CosmosWorldEngine {
   private moveTangent(dir: THREE.Vector3, fwd: THREE.Vector3, moveVec: THREE.Vector3, dist: number): void {
     if (dist <= 0.0001) return;
     const prevDir = _v2.copy(dir);
-    dir.addScaledVector(moveVec, dist / PLANET_RADIUS).normalize();
+    dir.addScaledVector(moveVec, dist / this.planetRadius).normalize();
     _quat.setFromUnitVectors(prevDir, dir);
     fwd.applyQuaternion(_quat).normalize();
     const dot = fwd.dot(dir);
@@ -2176,7 +2182,7 @@ export class CosmosWorldEngine {
         const prevDirY = this.playerDir.y;
         const prevDirZ = this.playerDir.z;
 
-        const aheadDir = this.playerDir.clone().addScaledVector(_forward, 4.0 / PLANET_RADIUS).normalize();
+        const aheadDir = this.playerDir.clone().addScaledVector(_forward, 4.0 / this.planetRadius).normalize();
         const aheadH = samplePlanetoidHeight(aheadDir.x, aheadDir.y, aheadDir.z, this.activeTerrain);
         const rise = aheadH - curH;
         const slopeDeg = (Math.atan2(Math.abs(rise), 4.0) * 180) / Math.PI;
@@ -2202,7 +2208,7 @@ export class CosmosWorldEngine {
           0.52,
           this.placedStructures,
           this.openDoorIds,
-          PLANET_RADIUS,
+          this.planetRadius,
           true
         );
         this.playerDir.set(resolved[0], resolved[1], resolved[2]);
@@ -2285,7 +2291,7 @@ export class CosmosWorldEngine {
         }
       }
 
-      const groundR = PLANET_RADIUS + samplePlanetoidHeight(this.playerDir.x, this.playerDir.y, this.playerDir.z, this.activeTerrain);
+      const groundR = this.planetRadius + samplePlanetoidHeight(this.playerDir.x, this.playerDir.y, this.playerDir.z, this.activeTerrain);
       const bobY = this.locomotionMode === 'walk' && this.playerGrounded && mag > 0.08 ? Math.sin(this.headBobPhase) * 0.06 : 0;
       const playerWorldPos = this.playerDir.clone().multiplyScalar(groundR + this.playerAlt + bobY);
 
@@ -2308,14 +2314,14 @@ export class CosmosWorldEngine {
       // Build Mode ghost preview with Auto-Locking Panel Snap, Elevation & 3D Lock Guides
       if (this.buildMode && this.buildGhost) {
         const aimDist = 8.8;
-        const rawGhostDir = this.playerDir.clone().addScaledVector(this.playerFwd, aimDist / PLANET_RADIUS).normalize();
+        const rawGhostDir = this.playerDir.clone().addScaledVector(this.playerFwd, aimDist / this.planetRadius).normalize();
         this.buildAimDir.copy(rawGhostDir);
 
         const snap = resolveBuildPlacement({
           rawDir: [rawGhostDir.x, rawGhostDir.y, rawGhostDir.z],
           kind: this.selectedStructureKind,
           existing: this.placedStructures,
-          planetRadius: PLANET_RADIUS,
+          planetRadius: this.planetRadius,
           elevationOffset: this.buildElevation,
           manualRotY: this.buildTargetRotY,
           autoSnap: this.autoSnapEnabled,
@@ -2330,18 +2336,18 @@ export class CosmosWorldEngine {
         this.buildSnapped = snap.snapped;
         this.buildSnapLabel = snap.snapLabel;
         this.buildStoryLevel = snap.storyLevel;
-        this.buildTargetPos.copy(ghostDir).multiplyScalar(PLANET_RADIUS + ghostH + snap.elevation);
+        this.buildTargetPos.copy(ghostDir).multiplyScalar(this.planetRadius + ghostH + snap.elevation);
         this.placeObjectOnSphere(this.buildGhost, ghostDir, snap.elevation, snap.rotationY);
 
-        const flatX = ghostDir.x * PLANET_RADIUS;
-        const flatZ = ghostDir.z * PLANET_RADIUS;
+        const flatX = ghostDir.x * this.planetRadius;
+        const flatZ = ghostDir.z * this.planetRadius;
         const check = isPlacementValid(
           flatX,
           flatZ,
           this.selectedStructureKind,
           this.placedStructures.map((s) => ({
-            x: s.x * PLANET_RADIUS,
-            z: s.z * PLANET_RADIUS,
+            x: s.x * this.planetRadius,
+            z: s.z * this.planetRadius,
             kind: s.kind,
           })),
           this.resources
@@ -2375,7 +2381,7 @@ export class CosmosWorldEngine {
 
           const aDir = new THREE.Vector3(snap.anchorDir[0], snap.anchorDir[1], snap.anchorDir[2]).normalize();
           const aH = samplePlanetoidHeight(aDir.x, aDir.y, aDir.z, this.activeTerrain);
-          const anchorWorld = aDir.multiplyScalar(PLANET_RADIUS + aH + snap.anchorElevation + 0.35);
+          const anchorWorld = aDir.multiplyScalar(this.planetRadius + aH + snap.anchorElevation + 0.35);
           const ghostWorld = this.buildTargetPos.clone().addScaledVector(ghostDir, 0.35);
           const posAttr = this.snapLinkLine.geometry.getAttribute('position') as THREE.BufferAttribute;
           posAttr.setXYZ(0, anchorWorld.x, anchorWorld.y, anchorWorld.z);
@@ -2390,7 +2396,7 @@ export class CosmosWorldEngine {
 
         // Vertical drop-line down to terrain when elevated above ground
         if (Math.abs(snap.elevation) > 0.18) {
-          const groundPos = ghostDir.clone().multiplyScalar(PLANET_RADIUS + ghostH);
+          const groundPos = ghostDir.clone().multiplyScalar(this.planetRadius + ghostH);
           const dAttr = this.elevDropLine.geometry.getAttribute('position') as THREE.BufferAttribute;
           dAttr.setXYZ(0, groundPos.x, groundPos.y, groundPos.z);
           dAttr.setXYZ(1, this.buildTargetPos.x, this.buildTargetPos.y, this.buildTargetPos.z);
@@ -2435,7 +2441,7 @@ export class CosmosWorldEngine {
       const shelterReport = evaluateBaseProtection(
         [this.playerDir.x, this.playerDir.y, this.playerDir.z],
         this.placedStructures,
-        PLANET_RADIUS,
+        this.planetRadius,
         false
       );
       const inSafeZone = distShip < 12 || shelterReport.isEnclosed;
@@ -2489,7 +2495,7 @@ export class CosmosWorldEngine {
       } else if (!this.buildMode) {
         const nearGalactic = this.placedStructures.find((s) => {
           if (s.kind !== 'base_beacon' && s.kind !== 'warp_gate' && s.kind !== 'colony_nexus') return false;
-          const sp = new THREE.Vector3(s.x, s.y, s.z).normalize().multiplyScalar(PLANET_RADIUS);
+          const sp = new THREE.Vector3(s.x, s.y, s.z).normalize().multiplyScalar(this.planetRadius);
           return sp.distanceTo(playerWorldPos) < 5.5;
         });
         if (nearGalactic) {
@@ -2697,13 +2703,13 @@ export class CosmosWorldEngine {
           c.spec.tier === 'large' ? 1.25 : 0.65,
           this.placedStructures,
           this.openDoorIds,
-          PLANET_RADIUS,
+          this.planetRadius,
           true
         );
         c.dir.set(cResolved[0], cResolved[1], cResolved[2]);
 
         const ch = samplePlanetoidHeight(c.dir.x, c.dir.y, c.dir.z, this.activeTerrain);
-        c.handle.root.position.copy(c.dir).multiplyScalar(PLANET_RADIUS + ch);
+        c.handle.root.position.copy(c.dir).multiplyScalar(this.planetRadius + ch);
         _quat.setFromUnitVectors(WORLD_UP, c.dir);
         const rightC = _v2.crossVectors(c.dir, c.fwd).normalize();
         const basis = new THREE.Matrix4().makeBasis(rightC, c.dir, c.fwd);
@@ -2756,10 +2762,10 @@ export class CosmosWorldEngine {
           }
           const parentEntry = this.creatures.find((p) => p.spec.id === c.brood?.parentId && p.alive);
           if (parentEntry) {
-            const distToParent = c.dir.distanceTo(parentEntry.dir) * PLANET_RADIUS;
+            const distToParent = c.dir.distanceTo(parentEntry.dir) * this.planetRadius;
             if (distToParent > 11) {
               const towardParent = parentEntry.dir.clone().sub(c.dir).normalize();
-              c.dir.addScaledVector(towardParent, (dt * 3.8) / PLANET_RADIUS).normalize();
+              c.dir.addScaledVector(towardParent, (dt * 3.8) / this.planetRadius).normalize();
               this.placeObjectOnSphere(c.handle.root, c.dir, 0, Math.atan2(towardParent.x, towardParent.z));
             }
           }
@@ -2890,7 +2896,7 @@ export class CosmosWorldEngine {
       if (this.turretCooldown <= 0) {
         const turrets = this.placedStructures.filter((s) => s.kind === 'defense_turret');
         for (const t of turrets) {
-          const tPos = new THREE.Vector3(t.x, t.y, t.z).normalize().multiplyScalar(PLANET_RADIUS + 2.0);
+          const tPos = new THREE.Vector3(t.x, t.y, t.z).normalize().multiplyScalar(this.planetRadius + 2.0);
           const threat = this.creatures.find(
             (c) => c.alive && (c.spec.aggression === 'hostile' || c.spec.aggression === 'apex' || c.aggroed) && c.handle.root.position.distanceTo(tPos) < 28
           );

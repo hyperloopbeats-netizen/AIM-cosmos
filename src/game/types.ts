@@ -252,6 +252,10 @@ export interface PlanetInfo {
   radiationLevel?: number;
   planetSeed?: number;
   generatorVersion?: string;
+  /** Equilibrium temperature from the orbital recipe (same as tempC since generator 3). */
+  orbitalTempC?: number;
+  /** Surface sphere radius in metres, from the world recipe. */
+  surfaceRadiusM?: number;
 }
 
 export type UpgradeId =

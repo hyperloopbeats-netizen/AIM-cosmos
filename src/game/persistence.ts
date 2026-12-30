@@ -83,7 +83,7 @@ export function createDefaultSave(): SaveData {
     systemX: 0,
     systemY: 0,
     sunIndex: 42819,
-    planetIndex: 2,
+    planetIndex: 3, // the temperate verdant world in the home system (generator 3)
     resources: createInitialResources(),
     stats: createInitialStats(),
     upgrades: createInitialUpgrades(),
