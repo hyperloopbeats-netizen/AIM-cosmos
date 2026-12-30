@@ -1,3 +1,4 @@
+import { jumpFuel } from '../game/warpNetwork';
 import { useState } from 'react';
 import {
   X,
@@ -16,7 +17,6 @@ import {
 import type { ActiveDrawer, PlanetInfo, ShipStats, StarSystemInfo, SunInfo, ViewMode } from '../game/types';
 import { distanceBetweenSystems, formatBillions, getStarSystem } from '../game/universe';
 import { RECOMMENDED_DESTINATIONS, type GoalActionType, type MissionGoal } from '../game/goals';
-import { initWasmKernelSync } from '../game/wasmKernel';
 
 interface PersonalComputerModalProps {
   system: StarSystemInfo;
@@ -68,9 +68,8 @@ export function PersonalComputerModal({
   const [destY, setDestY] = useState(system.cy);
   const [destSun, setDestSun] = useState(sun.sunIndex);
 
-  const wasm = initWasmKernelSync().exports;
   const customDist = distanceBetweenSystems(system.cx, system.cy, destX, destY);
-  const customCost = wasm.calcWarpFuel(customDist, warpDriveLevel, warpEfficiency);
+  const customCost = jumpFuel(customDist, { tier: warpDriveLevel, efficiency: warpEfficiency });
   const customSys = getStarSystem(destX, destY);
 
   const completedCount = goals.filter((g) => claimedGoals.has(g.id)).length;
@@ -282,7 +281,7 @@ export function PersonalComputerModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {RECOMMENDED_DESTINATIONS.map((d) => {
                     const dist = distanceBetweenSystems(system.cx, system.cy, d.x, d.y);
-                    const cost = wasm.calcWarpFuel(dist, warpDriveLevel, warpEfficiency);
+                    const cost = jumpFuel(dist, { tier: warpDriveLevel, efficiency: warpEfficiency });
                     const here = d.x === system.cx && d.y === system.cy;
                     const sys = getStarSystem(d.x, d.y);
                     return (

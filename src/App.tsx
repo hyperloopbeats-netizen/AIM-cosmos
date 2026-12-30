@@ -37,6 +37,7 @@ import { canAffordStructure, getStructureBlueprint, structureCargoBonus } from '
 import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal } from './game/goals';
 import { parseShipBlueprint } from './game/shipDsl';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
+import { landingCheck } from './game/landingRules';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import {
   clearSave,
@@ -1152,6 +1153,14 @@ export default function App() {
   );
 
   const handleLandPlanet = useCallback((idx: number) => {
+    const target = planets[idx];
+    if (target && !baseRecords.some((b) => b.planetId === target.id)) {
+      const check = landingCheck(target, upgrades.atmosShield);
+      if (!check.ok) {
+        showToast(`${target.name} is too ${check.landingClass} to land on. Needs Atmos Shield T${check.requiredTier}.`);
+        return;
+      }
+    }
     cosmosAudio.playClick();
     setPlanetIndex(idx);
     setTerrainOverride(null);
@@ -1161,7 +1170,19 @@ export default function App() {
     setViewMode('surface');
     setActiveDrawer(null);
     setRawStats((s) => ({ ...s, planetsLanded: s.planetsLanded + 1 }));
-  }, []);
+  }, [planets, upgrades.atmosShield, baseRecords, showToast]);
+
+  // Every route to the surface (landing, leaving the cabin, a base warp) goes through this check,
+  // so an extreme world can't be reached on foot without the shield it needs.
+  useEffect(() => {
+    if (viewMode !== 'surface') return;
+    // A planet where you already built a base stays reachable.
+    if (baseRecords.some((b) => b.planetId === planet.id)) return;
+    const check = landingCheck(planet, upgrades.atmosShield);
+    if (check.ok) return;
+    setViewMode('orbit');
+    showToast(`${planet.name} is too ${check.landingClass} to land on. Needs Atmos Shield T${check.requiredTier}.`);
+  }, [viewMode, planet, upgrades.atmosShield, baseRecords, showToast]);
 
   const handleUpgrade = useCallback(
     (id: UpgradeId) => {
