@@ -87,6 +87,7 @@ import {
 } from './game/crew';
 import { daemonLevel } from './game/daemonOps';
 import { PLANET_RADIUS } from './game/generators';
+import { NAMING_XP, applyPlanetNames, createNames, setName, siteKey, siteName, type NameKind, type NameState } from './game/naming';
 import { ShipCombatModal } from './components/ShipCombatModal';
 import { HubModal } from './components/HubModal';
 import { applyItem, hubApi, itemLabel, loadIdentity, saveIdentity, type HubIdentity, type HubItem } from './game/hubClient';
@@ -418,7 +419,9 @@ export default function App() {
   factionHereRef.current = factionHere;
   const sun = useMemo(() => getSunInSystem(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
   // Planets (typed: rocky, ocean, ringed, gas giant) followed by their landable moons.
-  const planets = useMemo(() => getBodiesForSun(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
+  // Your own names for discoveries replace the generated ones everywhere (extra item E7).
+  const [names, setNames] = useState<NameState>(() => initialSave.names ?? createNames());
+  const planets = useMemo(() => applyPlanetNames(getBodiesForSun(systemX, systemY, sunIndex), names), [systemX, systemY, sunIndex, names]);
   const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
   const planet = planets[safePlanetIndex] ?? planets[0];
   // Danger grows with distance from home, star heat and the world's own hazard.
@@ -622,6 +625,7 @@ export default function App() {
         colonies,
         daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
         crew,
+        names,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -644,7 +648,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, showToast,
     ]
   );
 
@@ -846,6 +850,7 @@ export default function App() {
       colonies,
       daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
       crew,
+      names,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -861,7 +866,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1311,6 +1316,23 @@ export default function App() {
       window.clearInterval(id);
     };
   }, [hubIdentity, phase, applyHubItem]);
+
+  const handleRename = useCallback(
+    (kind: NameKind, id: string, text: string, was: string) => {
+      const r = setName(names, kind, id, text);
+      if (r.state === names) {
+        if (text.trim()) showToast('Use 2 to 32 letters, numbers or spaces');
+        return;
+      }
+      setNames(r.state);
+      if (r.name) {
+        setCodex((c) => recordEvent(c, `Named ${was} "${r.name}".`, Date.now()));
+        if (r.first) setRawStats((st) => ({ ...st, researchXp: st.researchXp + NAMING_XP }));
+        showToast(`Named ${was} "${r.name}"${r.first ? ` · +${NAMING_XP} XP` : ''}`);
+      } else showToast(`${was} has its original name again`);
+    },
+    [names, showToast]
+  );
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
@@ -2185,6 +2207,7 @@ export default function App() {
     setDaemons(createInitialDaemons());
     setDaemonOps(createDaemonOps());
     setCrew(createCrew());
+    setNames(createNames());
     setShipBlueprint(def.shipBlueprint);
     setPlacedStructures([]);
     setClaimedGoals(new Set());
@@ -2285,7 +2308,18 @@ export default function App() {
           belt={belt ? { label: belt.label, fuel: BELT_FUEL, onProspect: handleProspectBelt } : null}
           landingSitesFor={(idx) => {
             const p = planets[idx];
-            return p ? landingSitesFor(p, { hasStructures: placedStructures.some((s) => s.planetId === p.id) }) : [];
+            return p
+              ? landingSitesFor(p, { hasStructures: placedStructures.some((s) => s.planetId === p.id) }).map((site) => ({
+                  ...site,
+                  label: siteName(names, p.id, site.id, site.label),
+                }))
+              : [];
+          }}
+          canName={(idx) => !!planets[idx] && !!codex.worlds[planets[idx].id]}
+          onRenamePlanet={(idx, n) => planets[idx] && handleRename('planets', planets[idx].id, n, planets[idx].name)}
+          onRenameSite={(idx, siteId, n) => {
+            const p = planets[idx];
+            if (p) handleRename('sites', siteKey(p.id, siteId), n, `a landing site on ${p.name}`);
           }}
           onSelectSun={(idx) => {
             cosmosAudio.playClick();
@@ -2931,6 +2965,8 @@ export default function App() {
           ecologyLine={`${planet.name}: ${describeEcology(ecologyFor(ecology, planet.id, Date.now(), climate?.season))}`}
           currentSystem={systemKeyOf(sun)}
           currentSystemName={system.name}
+          speciesNames={names.species}
+          onRenameSpecies={(key, n) => handleRename('species', key, n, key.split(':').slice(1).join(':'))}
           onClose={() => setActiveDrawer(null)}
         />
       )}

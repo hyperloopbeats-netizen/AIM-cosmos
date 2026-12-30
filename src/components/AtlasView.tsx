@@ -1,3 +1,4 @@
+import { RenameButton } from './RenameButton';
 import { useEffect, useRef, useState } from 'react';
 import {
   distanceBetweenSystems,
@@ -36,6 +37,10 @@ interface AtlasViewProps {
   onEnterOrbit: () => void;
   onLandPlanet: (pIdx: number, siteId?: string) => void;
   worldDeltas?: WorldDeltaStore;
+  /** Naming discoveries (extra item E7): only worlds you've landed on, scanned or skimmed. */
+  canName?: (planetIdx: number) => boolean;
+  onRenamePlanet?: (planetIdx: number, name: string) => void;
+  onRenameSite?: (planetIdx: number, siteId: string, name: string) => void;
 }
 
 export function AtlasView({
@@ -58,6 +63,9 @@ export function AtlasView({
   onEnterOrbit,
   onLandPlanet,
   worldDeltas,
+  canName,
+  onRenamePlanet,
+  onRenameSite,
 }: AtlasViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [centerX, setCenterX] = useState(systemX);
@@ -377,7 +385,10 @@ export function AtlasView({
                     onClick={() => onSelectPlanet(idx)}
                     className="text-left flex-1 min-w-0 cursor-pointer"
                   >
-                    <div className="font-medium truncate">{p.name}</div>
+                    <div className="font-medium truncate flex items-center gap-1">
+                      <span className="truncate">{p.name}</span>
+                      {onRenamePlanet && canName?.(idx) && <RenameButton current={p.name} label={p.name} onRename={(n) => onRenamePlanet(idx, n)} />}
+                    </div>
                     <div className="text-[11px] text-slate-400 capitalize">
                       {p.worldType === 'gas_giant' ? 'gas giant' : p.worldType === 'moon' ? `moon · ${p.biome}` : p.worldType === 'ocean' ? 'ocean world' : p.biome}
                       {' · '}{p.tempC}°C · {p.worldType === 'gas_giant' ? 'helium3' : p.primaryResource}
@@ -419,8 +430,11 @@ export function AtlasView({
                   <div className="ml-2 mt-1 space-y-1" aria-label={`Landing sites on ${p.name}`}>
                     {landingSitesFor(idx).map((site) => (
                       <div key={site.id} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800 text-[11px]">
-                        <span className="text-slate-300">
+                        <span className="text-slate-300 inline-flex items-center gap-1">
                           {site.label}
+                          {onRenameSite && site.kind !== 'home' && canName?.(idx) && (
+                            <RenameButton current={site.label} label={site.label} onRename={(n) => onRenameSite(idx, site.id, n)} />
+                          )}
                           {site.dir ? ` · ${site.elevationM} m · ${site.slopeDeg}° slopes` : ' · your pad as generated'}
                         </span>
                         <button

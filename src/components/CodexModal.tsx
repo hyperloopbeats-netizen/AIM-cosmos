@@ -1,3 +1,4 @@
+import { RenameButton } from './RenameButton';
 import { useMemo, useState } from 'react';
 import { BookOpen, X } from 'lucide-react';
 import { systemCompletion, type CodexState, type WorldEntry } from '../game/codex';
@@ -11,6 +12,9 @@ interface CodexModalProps {
   currentSystemName: string;
   /** Food web on the current planet (roadmap item 18). */
   ecologyLine?: string;
+  /** Your names for species, by codex key (extra item E7). */
+  speciesNames?: Record<string, string>;
+  onRenameSpecies?: (key: string, name: string) => void;
   onClose: () => void;
 }
 
@@ -36,7 +40,7 @@ function formatWhen(at: number): string {
   return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
 
-export function CodexModal({ codex, currentSystem, currentSystemName, ecologyLine, onClose }: CodexModalProps) {
+export function CodexModal({ codex, currentSystem, currentSystemName, ecologyLine, speciesNames = {}, onRenameSpecies, onClose }: CodexModalProps) {
   const [tab, setTab] = useState<Tab>('systems');
 
   const systems = useMemo(() => {
@@ -142,8 +146,17 @@ export function CodexModal({ codex, currentSystem, currentSystemName, ecologyLin
               {species.map((sp) => (
                 <div key={`${sp.tier}:${sp.name}`} className="flex items-center justify-between gap-3 bg-slate-900/60 border border-slate-700/60 rounded px-3 py-2">
                   <div className="min-w-0">
-                    <div className="text-slate-100">
-                      {sp.name} <span className="text-[10px] text-slate-400 uppercase">{sp.tier}</span>
+                    <div className="text-slate-100 flex items-center gap-1">
+                      <span>{speciesNames[`${sp.tier}:${sp.name}`] ?? sp.name}</span>
+                      {speciesNames[`${sp.tier}:${sp.name}`] && <span className="text-[10px] text-slate-500">({sp.name})</span>}
+                      <span className="text-[10px] text-slate-400 uppercase">{sp.tier}</span>
+                      {onRenameSpecies && (
+                        <RenameButton
+                          current={speciesNames[`${sp.tier}:${sp.name}`] ?? sp.name}
+                          label={sp.name}
+                          onRename={(n) => onRenameSpecies(`${sp.tier}:${sp.name}`, n)}
+                        />
+                      )}
                     </div>
                     <div className="text-[10px] text-slate-400 truncate">Seen on {sp.worlds.join(', ')}</div>
                   </div>

@@ -453,6 +453,8 @@ export interface SaveData {
   daemonOps?: import('./daemonOps').DaemonOpsState;
   /** Crew memory, banter and trust (roadmap item 21). */
   crew?: import('./crew').CrewState;
+  /** Your names for planets, species and landing sites (extra item E7). */
+  names?: import('./naming').NameState;
 }
 
 export interface SurfaceNodeHUD {
