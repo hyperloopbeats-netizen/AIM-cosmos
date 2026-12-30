@@ -100,6 +100,7 @@ import {
 } from '../game/deltaStore';
 import { orbitalState } from '../game/orbitalMechanics';
 import { skyBodies } from '../game/worldTypes';
+import { applyThreatToCreatures, threatProfile } from '../game/difficulty';
 import {
   advanceOrganicGrowth,
   canFireTameLaserAt,
@@ -1977,14 +1978,11 @@ export class CosmosWorldEngine {
     });
 
     // 8. Rich Alien Ecosystem: 2 Large Parents with Swarms of Organically Growing Babies + Wild Fauna!
-    const wildSpecs = generatePlanetCreatures(
-      terrain.seed,
-      terrain.biome,
-      planet.primaryResource,
-      planet.secondaryResource,
-      10,
-      6,
-      2
+    // Danger grows with distance: the planet's threat tier scales the wildlife.
+    const threat = threatProfile(planet, this.currentSun?.spectralClass ?? 'G');
+    const wildSpecs = applyThreatToCreatures(
+      generatePlanetCreatures(terrain.seed, terrain.biome, planet.primaryResource, planet.secondaryResource, 10, 6, 2),
+      threat
     );
     const broodSpecs = generateParentBabySwarms(
       terrain.seed,
