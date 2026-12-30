@@ -258,6 +258,10 @@ export interface PlanetInfo {
   orbitalTempC?: number;
   /** Surface sphere radius in metres, from the world recipe. */
   surfaceRadiusM?: number;
+  /** What kind of body this is (world types, roadmap item 7). */
+  worldType?: 'rocky' | 'ocean' | 'ringed' | 'gas_giant' | 'moon';
+  /** For a moon: the id of the planet it orbits. */
+  parentId?: string;
 }
 
 export type UpgradeId =

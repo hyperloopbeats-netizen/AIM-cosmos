@@ -37,10 +37,11 @@ import { canAffordStructure, getStructureBlueprint, structureCargoBonus } from '
 import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal } from './game/goals';
 import { parseShipBlueprint } from './game/shipDsl';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
-import { landingCheck } from './game/landingRules';
+import { landingCheck, landingRefusal } from './game/landingRules';
 import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
+import { BELT_COOLDOWN_SEC, BELT_FUEL, SKIM_FUEL, beltFor, getBodiesForSun, prospectBelt, skimYield } from './game/worldTypes';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import {
   clearSave,
@@ -290,7 +291,8 @@ export default function App() {
   // Derived cosmic data
   const system = useMemo(() => getStarSystem(systemX, systemY), [systemX, systemY]);
   const sun = useMemo(() => getSunInSystem(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
-  const planets = useMemo(() => getPlanetsForSun(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
+  // Planets (typed: rocky, ocean, ringed, gas giant) followed by their landable moons.
+  const planets = useMemo(() => getBodiesForSun(systemX, systemY, sunIndex), [systemX, systemY, sunIndex]);
   const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
   const planet = planets[safePlanetIndex] ?? planets[0];
 
@@ -1168,7 +1170,7 @@ export default function App() {
     if (target && !baseRecords.some((b) => b.planetId === target.id)) {
       const check = landingCheck(target, upgrades.atmosShield);
       if (!check.ok) {
-        showToast(`${target.name} is too ${check.landingClass} to land on. Needs Atmos Shield T${check.requiredTier}.`);
+        showToast(landingRefusal(target.name, check));
         return;
       }
     }
@@ -1216,7 +1218,7 @@ export default function App() {
       const check = landingCheck(planet, upgrades.atmosShield);
       if (!check.ok) {
         setViewMode('orbit');
-        showToast(`${planet.name} is too ${check.landingClass} to land on. Needs Atmos Shield T${check.requiredTier}.`);
+        showToast(landingRefusal(planet.name, check));
         return;
       }
     }
@@ -1242,6 +1244,70 @@ export default function App() {
     shipOnSurfaceRef.current = true;
     // Only view and planet changes should run this; fuel and upgrades are read as they are now.
   }, [viewMode, planet]);
+
+  // Gas giants: skim the upper atmosphere for helium-3 instead of landing.
+  const skimPassRef = useRef(0);
+  const handleSkim = useCallback(
+    (idx: number) => {
+      const p = planets[idx];
+      if (!p || p.worldType !== 'gas_giant') return;
+      if (rawStats.fuel < SKIM_FUEL) {
+        showToast(`Skimming needs ${SKIM_FUEL} fuel`);
+        return;
+      }
+      const free = Math.max(0, stats.cargoCapacity - cargoUsed);
+      if (free <= 0) {
+        showToast('Cargo hold is full');
+        return;
+      }
+      const y = skimYield(p, upgrades.atmosShield, skimPassRef.current++);
+      const gained = Math.min(free, y.helium3);
+      cosmosAudio.playCraft();
+      setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - SKIM_FUEL).toFixed(1)), hull: Math.max(1, s.hull - y.hullDamage) }));
+      setResources((r) => ({ ...r, helium3: r.helium3 + gained }));
+      showToast(`Skimmed ${p.name}: +${gained} helium-3${y.hullDamage > 0 ? `, hull -${y.hullDamage}` : ''}`);
+    },
+    [planets, rawStats.fuel, stats.cargoCapacity, cargoUsed, upgrades.atmosShield, showToast]
+  );
+
+  // Asteroid belts: prospect from orbit once a minute.
+  const belt = useMemo(() => beltFor(sun, planets), [sun, planets]);
+  const beltPassRef = useRef(0);
+  const lastProspectAtRef = useRef(0);
+  const handleProspectBelt = useCallback(() => {
+    if (!belt) return;
+    const now = Date.now();
+    const waitSec = Math.ceil(BELT_COOLDOWN_SEC - (now - lastProspectAtRef.current) / 1000);
+    if (waitSec > 0) {
+      showToast(`Belt drones are still out. Try again in ${waitSec}s.`);
+      return;
+    }
+    if (rawStats.fuel < BELT_FUEL) {
+      showToast(`Prospecting needs ${BELT_FUEL} fuel`);
+      return;
+    }
+    let free = Math.max(0, stats.cargoCapacity - cargoUsed);
+    if (free <= 0) {
+      showToast('Cargo hold is full');
+      return;
+    }
+    lastProspectAtRef.current = now;
+    const ore = prospectBelt(belt, beltPassRef.current++, sun.seed);
+    const taken: Partial<ResourceBag> = {};
+    for (const [k, v] of Object.entries(ore)) {
+      const amt = Math.min(free, v ?? 0);
+      if (amt > 0) taken[k as ResourceId] = amt;
+      free -= amt;
+    }
+    cosmosAudio.playCraft();
+    setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - BELT_FUEL).toFixed(1)) }));
+    setResources((r) => {
+      const next = { ...r };
+      for (const [k, v] of Object.entries(taken)) next[k as ResourceId] += v ?? 0;
+      return next;
+    });
+    showToast(`Prospected ${belt.label}: ${Object.entries(taken).map(([k, v]) => `+${v} ${k}`).join(', ') || 'nothing'}`);
+  }, [belt, rawStats.fuel, stats.cargoCapacity, cargoUsed, sun.seed, showToast]);
 
   /** Fuel label for landing on a planet in this system, for the Atlas. */
   const transferLabelFor = useCallback(
@@ -1487,6 +1553,8 @@ export default function App() {
           onJumpToSystem={handleJumpToSystem}
           planRouteTo={(x, y) => planWarpRoute(x, y)}
           transferLabelFor={transferLabelFor}
+          onSkim={handleSkim}
+          belt={belt ? { label: belt.label, fuel: BELT_FUEL, onProspect: handleProspectBelt } : null}
           landingSitesFor={(idx) => {
             const p = planets[idx];
             return p ? landingSitesFor(p, { hasStructures: placedStructures.some((s) => s.planetId === p.id) }) : [];
