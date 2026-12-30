@@ -8,6 +8,7 @@ import {
 import { GENERATOR_VERSION } from '../game/worldHierarchy';
 import { countSectorDeltas, type WorldDeltaStore } from '../game/deltaStore';
 import type { PlanetInfo, StarSystemInfo, SunInfo } from '../game/types';
+import type { WarpRoute } from '../game/warpNetwork';
 
 interface AtlasViewProps {
   systemX: number;
@@ -19,6 +20,8 @@ interface AtlasViewProps {
   warpRange: number;
   warpEfficiency: number;
   onJumpToSystem: (x: number, y: number, sunIdx: number) => void;
+  /** The same route planner the jump uses, so the cost shown is the cost charged. */
+  planRouteTo: (x: number, y: number) => WarpRoute | null;
   onSelectSun: (sunIdx: number) => void;
   onSelectPlanet: (pIdx: number) => void;
   onEnterOrbit: () => void;
@@ -36,6 +39,7 @@ export function AtlasView({
   warpRange,
   warpEfficiency,
   onJumpToSystem,
+  planRouteTo,
   onSelectSun,
   onSelectPlanet,
   onEnterOrbit,
@@ -172,9 +176,12 @@ export function AtlasView({
   };
 
   const dist = distanceBetweenSystems(systemX, systemY, selected.cx, selected.cy);
-  const estFuel = Number(((dist * 1.35) / (1 + warpEfficiency)).toFixed(1));
   const isCurrent = selected.cx === systemX && selected.cy === systemY;
-  const canWarp = !isCurrent && dist <= warpRange && fuel >= estFuel;
+  const route = isCurrent ? null : planRouteTo(selected.cx, selected.cy);
+  const estFuel = route?.fuel ?? 0;
+  const hopCount = route?.hops.length ?? 0;
+  const canWarp = !isCurrent && route !== null && fuel >= estFuel;
+  void warpEfficiency;
 
   return (
     <div className="fixed inset-0 z-10 flex flex-col bg-[#03060c] pt-14 pb-20">
@@ -264,7 +271,7 @@ export function AtlasView({
               <div className="bg-slate-900/80 border border-slate-800 rounded p-2">
                 <div className="text-slate-400">Jump Cost</div>
                 <div className="font-mono-num text-sky-300 font-semibold text-sm">
-                  {isCurrent ? 'Here' : `${estFuel} fuel`}
+                  {isCurrent ? 'Here' : route ? `${estFuel} fuel${hopCount > 1 ? ` · ${hopCount} hops` : ''}` : 'No route'}
                 </div>
               </div>
               <div className="bg-slate-900/80 border border-slate-800 rounded p-2">
@@ -287,10 +294,12 @@ export function AtlasView({
                 onClick={() => onJumpToSystem(selected.cx, selected.cy, Math.floor(selected.seed % selected.sunCount))}
                 className="mt-3 w-full py-2 text-xs font-semibold rounded bg-[#f59e0b] hover:bg-[#fbbf24] disabled:bg-slate-800 disabled:text-slate-500 text-[#05080f] transition-colors cursor-pointer"
               >
-                {dist > warpRange
+                {!route
                   ? `Out of Range (${Math.round(dist)}/${warpRange})`
                   : fuel < estFuel
                   ? 'Insufficient Fuel'
+                  : hopCount > 1
+                  ? `Warp via ${hopCount - 1} base${hopCount > 2 ? 's' : ''}`
                   : 'Warp to System'}
               </button>
             )}
