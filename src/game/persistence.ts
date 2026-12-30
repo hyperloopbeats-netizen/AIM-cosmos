@@ -1,5 +1,6 @@
 import { sanitizeMarket } from './market';
 import { createCodex, sanitizeCodex } from './codex';
+import { createLogistics, sanitizeLogistics } from './logistics';
 import type { ResourceBag, SaveData, ShipStats, UpgradeId } from './types';
 import { DEFAULT_SHIP_BLUEPRINT } from './shipDsl';
 import { createInitialCraftedInventory, createInitialSurvival } from './survival';
@@ -113,6 +114,7 @@ export function createDefaultSave(): SaveData {
     worldDeltasExternal: false,
     marketState: {},
     codex: createCodex(),
+    logistics: createLogistics(),
   };
 }
 
@@ -158,6 +160,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     sideMission: parsed.sideMission && typeof parsed.sideMission === 'object' ? parsed.sideMission : null,
     marketState: sanitizeMarket(parsed.marketState),
     codex: sanitizeCodex(parsed.codex),
+    logistics: sanitizeLogistics(parsed.logistics),
   };
 }
 

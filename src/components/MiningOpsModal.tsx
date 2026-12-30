@@ -347,15 +347,17 @@ export function MiningOpsModal({
                         <div className="flex items-center gap-2 pt-0.5">
                           <button
                             type="button"
-                            disabled={Math.floor(op.buffer) <= 0 || cargoFree <= 0}
+                            disabled={Math.floor(op.buffer) <= 0 || cargoFree <= 0 || op.planetId !== currentPlanet.id}
                             onClick={() => onCollectOp(op.id)}
+                            title={op.planetId !== currentPlanet.id ? `Collect on ${op.planetName}, or let a base in its system haul it` : undefined}
                             className={`flex-1 py-1.5 rounded text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer ${
-                              Math.floor(op.buffer) > 0 && cargoFree > 0
+                              Math.floor(op.buffer) > 0 && cargoFree > 0 && op.planetId === currentPlanet.id
                                 ? 'bg-emerald-500 text-[#05080f] hover:bg-emerald-400'
                                 : 'bg-slate-900 text-slate-600 cursor-not-allowed'
                             }`}
                           >
-                            <Power className="w-3.5 h-3.5" /> Collect ({Math.floor(op.buffer)})
+                            <Power className="w-3.5 h-3.5" />{' '}
+                            {op.planetId === currentPlanet.id ? `Collect (${Math.floor(op.buffer)})` : `At rig (${Math.floor(op.buffer)})`}
                           </button>
                           {op.tier < 5 && (
                             <button

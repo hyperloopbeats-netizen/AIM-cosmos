@@ -53,6 +53,20 @@ import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
 import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
 import { TradeTerminalModal } from './components/TradeTerminalModal';
+import { LogisticsModal } from './components/LogisticsModal';
+import {
+  addRoute,
+  canCollectRigHere,
+  createLogistics,
+  creditHaul,
+  deposit as logisticsDeposit,
+  haulRigs,
+  removeRoute,
+  stepRoutes,
+  withdraw as logisticsWithdraw,
+  type FreightRoute,
+  type LogisticsState,
+} from './game/logistics';
 import { GATED_STRUCTURES, fireModeAllowed, keystoneAt, keystoneFor, recipeAllowed, structureAllowed, unlockedContent } from './game/keystones';
 import { CodexModal } from './components/CodexModal';
 import {
@@ -420,6 +434,7 @@ export default function App() {
   // After the tutorial: the main story beat plus one side mission (roadmap item 8).
   const [marketState, setMarketState] = useState<MarketState>(() => initialSave.marketState ?? {});
   const [codex, setCodex] = useState<CodexState>(() => initialSave.codex ?? createCodex());
+  const [logistics, setLogistics] = useState<LogisticsState>(() => initialSave.logistics ?? createLogistics());
   const [sideMission, setSideMission] = useState<SideMission | null>(() =>
     isSideMission(initialSave.sideMission) ? initialSave.sideMission : null
   );
@@ -488,6 +503,7 @@ export default function App() {
         sideMission,
         marketState: pruneMarket(marketState, Date.now()),
         codex,
+        logistics,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -510,7 +526,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, showToast,
     ]
   );
 
@@ -632,6 +648,7 @@ export default function App() {
       sideMission,
       marketState: pruneMarket(marketState, Date.now()),
       codex,
+      logistics,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -647,7 +664,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1041,6 +1058,10 @@ export default function App() {
     tamedAnimalsCount: tamedAnimals.length,
     uplinkBonus: basePower.uplinkBonus,
     galacticNet,
+    miningOps,
+    baseRecords,
+    placedStructures,
+    logistics,
   });
   daemonCtxRef.current = {
     speedMult: matrixBonuses.daemonSpeedMult,
@@ -1061,6 +1082,10 @@ export default function App() {
     tamedAnimalsCount: tamedAnimals.length,
     uplinkBonus: basePower.uplinkBonus,
     galacticNet,
+    miningOps,
+    baseRecords,
+    placedStructures,
+    logistics,
   };
 
   useEffect(() => {
@@ -1123,6 +1148,28 @@ export default function App() {
           const stepped = stepOffPlanetMiningOps(ops, 0.5, ctx.uplinkBonus * ctx.galacticNet.subspaceBonus);
           return stepped.ops;
         });
+      }
+      // Haulers empty rigs into a base in their system, and freight routes run between bases (roadmap item 14).
+      if (tickNum % 2 === 0 && ctx.baseRecords.length > 0) {
+        const haul = haulRigs(ctx.miningOps, ctx.baseRecords, ctx.logistics.storage, ctx.placedStructures, 1);
+        const takenIds = Object.keys(haul.taken);
+        if (takenIds.length > 0) {
+          setMiningOps((ops) =>
+            ops.map((o) => (haul.taken[o.id] ? { ...o, buffer: Math.max(0, Number((o.buffer - haul.taken[o.id]).toFixed(2))) } : o))
+          );
+        }
+        const afterHaul = takenIds.length > 0 ? { ...ctx.logistics, storage: haul.storage } : ctx.logistics;
+        const afterRoutes = stepRoutes(afterHaul, ctx.galacticNet.edges, ctx.baseRecords, ctx.placedStructures, 1);
+        // Skip this tick if the player changed storage since the last render, so a deposit is never lost.
+        if (afterRoutes !== ctx.logistics) {
+          setLogistics((prev) =>
+            prev === ctx.logistics
+              ? afterRoutes
+              : takenIds.length > 0
+              ? { ...prev, storage: creditHaul(prev.storage, haul, ctx.miningOps) }
+              : prev
+          );
+        }
       }
       // Step tamed animal companions resource & part production
       if (ctx.tamedAnimalsCount > 0) {
@@ -2071,6 +2118,10 @@ export default function App() {
           onCollectOp={(opId) => {
             const op = miningOps.find((o) => o.id === opId);
             if (!op) return;
+            if (!canCollectRigHere(op, planet.id)) {
+              showToast(`The ore waits at the rig on ${op.planetName}. Fly there, or build a base in its system so haulers move it.`);
+              return;
+            }
             const free = Math.max(0, stats.cargoCapacity - cargoUsed);
             const take = Math.min(Math.floor(op.buffer), free);
             if (take <= 0) return;
@@ -2084,6 +2135,7 @@ export default function App() {
             if (remainingFree <= 0) return;
             const gained: Partial<ResourceBag> = {};
             const nextOps = miningOps.map((op) => {
+              if (!canCollectRigHere(op, planet.id)) return op;
               const avail = Math.floor(op.buffer);
               const take = Math.min(avail, remainingFree);
               if (take <= 0) return op;
@@ -2091,7 +2143,10 @@ export default function App() {
               gained[op.resourceId] = (gained[op.resourceId] ?? 0) + take;
               return { ...op, buffer: Math.max(0, op.buffer - take) };
             });
-            if (Object.keys(gained).length === 0) return;
+            if (Object.keys(gained).length === 0) {
+              showToast(`No rig on ${planet.name} has ore ready. Other rigs keep theirs until you visit or haulers move it.`);
+              return;
+            }
             cosmosAudio.playPickup();
             setMiningOps(nextOps);
             setResources((prev) => {
@@ -2099,7 +2154,7 @@ export default function App() {
               Object.entries(gained).forEach(([k, v]) => { next[k as ResourceId] += v ?? 0; });
               return next;
             });
-            showToast('Collected off-planet mining fleet ore');
+            showToast(`Collected rig ore on ${planet.name}`);
           }}
           onUpgradeOp={(opId) => {
             const op = miningOps.find((o) => o.id === opId);
@@ -2220,6 +2275,48 @@ export default function App() {
             cosmosAudio.playPickup();
             showToast(`Sold ${qty} ${ANIMAL_PART_META[partId].name} for ${val} cr`);
           }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'logistics' && (
+        <LogisticsModal
+          bases={baseRecords}
+          logistics={logistics}
+          structures={placedStructures}
+          edges={galacticNet.edges}
+          miningOps={miningOps}
+          herePlanetId={planet.id}
+          cargo={resources}
+          cargoFree={Math.max(0, stats.cargoCapacity - cargoUsed)}
+          onDeposit={(baseId, id, units) => {
+            const b = baseRecords.find((x) => x.id === baseId);
+            if (!b || b.planetId !== planet.id) return;
+            const r = logisticsDeposit(logistics, b, placedStructures, id, units, resources[id] ?? 0);
+            if (!r.ok) {
+              showToast(r.reason === 'full' ? `${b.name} storage is full. Build a Cargo Silo there.` : 'Nothing to store');
+              return;
+            }
+            setLogistics(r.state);
+            setResources((prev) => ({ ...prev, [id]: Math.max(0, (prev[id] ?? 0) - r.units) }));
+            showToast(`Stored ${r.units} ${id} at ${b.name}`);
+          }}
+          onWithdraw={(baseId, id, units) => {
+            const b = baseRecords.find((x) => x.id === baseId);
+            if (!b || b.planetId !== planet.id) return;
+            const r = logisticsWithdraw(logistics, baseId, id, units, Math.max(0, stats.cargoCapacity - cargoUsed));
+            if (!r.ok) {
+              showToast(r.reason === 'full' ? 'Cargo hold is full' : 'Nothing stored here');
+              return;
+            }
+            setLogistics(r.state);
+            setResources((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + r.units }));
+            showToast(`Loaded ${r.units} ${id} from ${b.name}`);
+          }}
+          onAddRoute={(fromId, toId, resId: FreightRoute['resourceId']) => {
+            setLogistics((prev) => addRoute(prev, fromId, toId, resId, Date.now()));
+          }}
+          onRemoveRoute={(routeId) => setLogistics((prev) => removeRoute(prev, routeId))}
           onClose={() => setActiveDrawer(null)}
         />
       )}
