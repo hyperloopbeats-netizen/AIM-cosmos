@@ -150,6 +150,8 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     generatorVersion: GENERATOR_VERSION,
     worldDeltas: hydrateDeltaStore(parsed.worldDeltas),
     worldDeltasExternal: parsed.worldDeltasExternal === true,
+    // Validated by the mission code on load; anything else is dropped there.
+    sideMission: parsed.sideMission && typeof parsed.sideMission === 'object' ? parsed.sideMission : null,
   };
 }
 

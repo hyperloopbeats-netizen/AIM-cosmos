@@ -35,6 +35,14 @@ import { createInitialDaemons, stepDaemons } from './game/daemons';
 import { UPGRADE_SPECS, applyShipStats, canAffordUpgrade, sumCargo } from './game/upgrades';
 import { canAffordStructure, getStructureBlueprint, structureCargoBonus } from './game/gameplay';
 import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal } from './game/goals';
+import {
+  generateSideMission,
+  isSideMission,
+  sideGoal,
+  sideMissionsClaimed,
+  storyGoal,
+  type SideMission,
+} from './game/missions';
 import { parseShipBlueprint } from './game/shipDsl';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
 import { landingCheck, landingRefusal } from './game/landingRules';
@@ -358,7 +366,7 @@ export default function App() {
   const hasCustomTerrain = Boolean(terrainOverride?.sculptGrid?.some((v) => Math.abs(v) > 0.1));
 
   // Personal Computer Goal Chain
-  const goals = useMemo(
+  const tutorialGoals = useMemo(
     () =>
       evaluateGoals({
         stats,
@@ -372,6 +380,24 @@ export default function App() {
       }),
     [stats, unlockedMatrix.size, placedStructures.length, upgradeLevelsTotal, hasCustomTerrain, visitedCabin, usedFlight, claimedGoals]
   );
+  // After the tutorial: the main story beat plus one side mission (roadmap item 8).
+  const [sideMission, setSideMission] = useState<SideMission | null>(() =>
+    isSideMission(initialSave.sideMission) ? initialSave.sideMission : null
+  );
+  const tutorialDone = useMemo(() => tutorialGoals.every((g) => claimedGoals.has(g.id)), [tutorialGoals, claimedGoals]);
+  useEffect(() => {
+    if (!tutorialDone) return;
+    if (!sideMission || claimedGoals.has(sideMission.id)) {
+      setSideMission(generateSideMission(sideMissionsClaimed(claimedGoals), stats));
+    }
+  }, [tutorialDone, sideMission, claimedGoals, stats]);
+  const goals = useMemo(() => {
+    if (!tutorialDone) return tutorialGoals;
+    const builtPlanetIds = new Set(placedStructures.map((s) => s.planetId));
+    const story = storyGoal({ stats, visitedSystems, scannedPlanets, builtPlanetIds, claimedGoals });
+    const side = sideMission && !claimedGoals.has(sideMission.id) ? sideGoal(sideMission, stats) : null;
+    return [...tutorialGoals, ...(story ? [story] : []), ...(side ? [side] : [])];
+  }, [tutorialDone, tutorialGoals, stats, visitedSystems, scannedPlanets, placedStructures, claimedGoals, sideMission]);
   const nextGoal = useMemo(() => getNextActiveGoal(goals, claimedGoals), [goals, claimedGoals]);
 
   // Mirror game state to document.body.dataset.state
@@ -420,6 +446,7 @@ export default function App() {
         generatorVersion: GENERATOR_VERSION,
         worldDeltas,
         worldDeltasExternal: deltasExternal,
+        sideMission,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -442,7 +469,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, showToast,
+      baseRecords, worldDeltas, sideMission, showToast,
     ]
   );
 
@@ -561,6 +588,7 @@ export default function App() {
       generatorVersion: GENERATOR_VERSION,
       worldDeltas,
       worldDeltasExternal: Boolean(persister?.isHydrated),
+      sideMission,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -576,7 +604,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1234,7 +1262,11 @@ export default function App() {
       showToast(`Landing on ${planet.name} needs ${total} fuel`);
       return;
     }
-    setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - total).toFixed(1)) }));
+    setRawStats((s) => ({
+      ...s,
+      fuel: Number(Math.max(0, s.fuel - total).toFixed(1)),
+      moonLandings: (s.moonLandings ?? 0) + (planet.worldType === 'moon' ? 1 : 0),
+    }));
     showToast(
       quote
         ? `Transfer and landing on ${planet.name}: ${total} fuel${quote.inWindow ? ' (in window)' : ` (window in ${quote.secondsToWindow}s)`}`
@@ -1263,7 +1295,12 @@ export default function App() {
       const y = skimYield(p, upgrades.atmosShield, skimPassRef.current++);
       const gained = Math.min(free, y.helium3);
       cosmosAudio.playCraft();
-      setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - SKIM_FUEL).toFixed(1)), hull: Math.max(1, s.hull - y.hullDamage) }));
+      setRawStats((s) => ({
+        ...s,
+        fuel: Number(Math.max(0, s.fuel - SKIM_FUEL).toFixed(1)),
+        hull: Math.max(1, s.hull - y.hullDamage),
+        gasGiantsSkimmed: (s.gasGiantsSkimmed ?? 0) + 1,
+      }));
       setResources((r) => ({ ...r, helium3: r.helium3 + gained }));
       showToast(`Skimmed ${p.name}: +${gained} helium-3${y.hullDamage > 0 ? `, hull -${y.hullDamage}` : ''}`);
     },
@@ -1300,7 +1337,7 @@ export default function App() {
       free -= amt;
     }
     cosmosAudio.playCraft();
-    setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - BELT_FUEL).toFixed(1)) }));
+    setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - BELT_FUEL).toFixed(1)), beltRuns: (s.beltRuns ?? 0) + 1 }));
     setResources((r) => {
       const next = { ...r };
       for (const [k, v] of Object.entries(taken)) next[k as ResourceId] += v ?? 0;

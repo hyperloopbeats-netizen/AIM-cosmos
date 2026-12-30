@@ -295,6 +295,10 @@ export interface ShipStats {
   nodesMined: number;
   creaturesDefeated?: number;
   cratesLooted?: number;
+  /** Counters for missions (roadmap item 8). */
+  moonLandings?: number;
+  gasGiantsSkimmed?: number;
+  beltRuns?: number;
 }
 
 export type MatrixDiscipline =
@@ -406,6 +410,8 @@ export interface SaveData {
   worldDeltas?: import('./deltaStore').WorldDeltaStore;
   /** True when world deltas live in IndexedDB (one record per planet) instead of inside this save. */
   worldDeltasExternal?: boolean;
+  /** The side mission in progress, with the counter value it started from. */
+  sideMission?: import('./missions').SideMission | null;
 }
 
 export interface SurfaceNodeHUD {
