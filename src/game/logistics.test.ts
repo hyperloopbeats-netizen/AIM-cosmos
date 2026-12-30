@@ -126,3 +126,11 @@ test('hauled ore is credited even when storage changed meanwhile', async () => {
   const changed = { b: { silicate: 7 } };
   assert.deepEqual(creditHaul(changed, haul, ops), { b: { silicate: 7, ferrite: RIG_HAUL_RATE * 2 } });
 });
+
+test('storage changes can be applied on top of newer storage, never below zero', async () => {
+  const { storageDelta, applyStorageDelta } = await import('./logistics');
+  const d = storageDelta({ b: { ferrite: 10, silicate: 4 } }, { b: { ferrite: 2, silicate: 4, helium3: 1 } });
+  assert.deepEqual(d, { b: { ferrite: -8, helium3: 1 } });
+  const later = { ...createLogistics(), storage: { b: { ferrite: 5, silicate: 9 } } };
+  assert.deepEqual(applyStorageDelta(later, d).storage, { b: { silicate: 9, helium3: 1 } });
+});
