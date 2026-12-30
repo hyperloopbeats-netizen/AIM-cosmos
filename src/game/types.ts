@@ -19,7 +19,8 @@ export type ActiveDrawer =
   | 'daemons'
   | 'kernel'
   | 'market'
-  | 'codex';
+  | 'codex'
+  | 'logistics';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -436,6 +437,8 @@ export interface SaveData {
   marketState?: import('./market').MarketState;
   /** Species, worlds, finds and the ship's log (roadmap item 12). */
   codex?: import('./codex').CodexState;
+  /** Base storage and freight routes (roadmap item 14). */
+  logistics?: import('./logistics').LogisticsState;
 }
 
 export interface SurfaceNodeHUD {
