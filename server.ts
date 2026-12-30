@@ -23,6 +23,16 @@ import {
   type VectraAnswer,
   type VectraContext,
 } from './src/server/aiGateway.ts';
+import {
+  ENVOY_RESPONSE_FORMAT,
+  envoyCacheKey,
+  envoyFallback,
+  envoySystemPrompt,
+  sanitizeEnvoyContext,
+  validateEnvoy,
+  type EnvoyAnswer,
+  type EnvoyContext,
+} from './src/server/envoy.ts';
 
 dotenv.config();
 
@@ -236,6 +246,42 @@ app.post('/api/agents/flora', async (req, res) => {
               input: inputText,
               store: false,
               response_format: FLORA_RESPONSE_FORMAT,
+            });
+            return interaction.output_text;
+          }
+        : null,
+    },
+    clientKey(req),
+    req.body,
+  );
+  return sendResult(res, result);
+});
+
+// Agent 3: faction envoys (roadmap item 15). Same gateway: rate limit, budget, cache, checked answers, written fallback.
+app.post('/api/agents/envoy', async (req, res) => {
+  const ai = getGeminiClient();
+  const result = await gateway.run<EnvoyContext, EnvoyAnswer>(
+    {
+      name: 'Envoy',
+      sanitize: sanitizeEnvoyContext,
+      cacheKey: envoyCacheKey,
+      validate: validateEnvoy,
+      fallback: envoyFallback,
+      call: ai
+        ? async (ctx, prompt) => {
+            const inputText = [
+              `System: ${ctx.systemName}`,
+              ctx.recent ? `Recent player actions: ${ctx.recent}` : '',
+              prompt ? `Player says: ${fencePlayerText(prompt)}` : 'Player hails your ship.',
+            ]
+              .filter(Boolean)
+              .join('\n');
+            const interaction = await ai.interactions.create({
+              model: gateway.config.model,
+              system_instruction: envoySystemPrompt(ctx),
+              input: inputText,
+              store: false,
+              response_format: ENVOY_RESPONSE_FORMAT,
             });
             return interaction.output_text;
           }

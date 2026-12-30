@@ -20,7 +20,8 @@ export type ActiveDrawer =
   | 'kernel'
   | 'market'
   | 'codex'
-  | 'logistics';
+  | 'logistics'
+  | 'factions';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -439,6 +440,8 @@ export interface SaveData {
   codex?: import('./codex').CodexState;
   /** Base storage and freight routes (roadmap item 14). */
   logistics?: import('./logistics').LogisticsState;
+  /** Standing and contracts with each faction (roadmap item 15). */
+  factions?: import('./factions').FactionState;
 }
 
 export interface SurfaceNodeHUD {

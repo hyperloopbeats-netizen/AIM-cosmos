@@ -10,6 +10,10 @@
 import { RESOURCES, type PlanetInfo, type ResourceBag, type ResourceId } from './types';
 import { hashCoords } from './universe';
 
+/** Local trade terms, such as a faction's attitude (roadmap item 15). Leave out for none. */
+export type TermsFor = (id: ResourceId) => { refused: boolean; sellMult: number; buyMult: number };
+const NO_TERMS: TermsFor = () => ({ refused: false, sellMult: 1, buyMult: 1 });
+
 /** Gap between what a terminal pays you and what it charges you, as a fraction of its mid price. */
 export const MARKET_SPREAD = 0.12;
 /** Units of trade that move a price by a factor of e. Bigger means a deeper market. */
@@ -42,6 +46,8 @@ export interface MarketQuote {
   buy: number;
   /** Mid price compared with the galaxy-wide base value: 1.2 means 20% above. */
   vsBase: number;
+  /** True when this terminal won't trade this resource with you. */
+  refused: boolean;
 }
 
 export function marketKey(systemX: number, systemY: number, sunIndex: number): string {
@@ -107,26 +113,28 @@ export function midPrice(ctx: MarketContext, id: ResourceId, supply = localSuppl
 }
 
 /** The full board for one system, as the trade terminal shows it. */
-export function quoteMarket(ctx: MarketContext, state: MarketState, now: number): MarketQuote[] {
+export function quoteMarket(ctx: MarketContext, state: MarketState, now: number, terms: TermsFor = NO_TERMS): MarketQuote[] {
   const supply = localSupply(ctx.planets);
   const entries = state[marketKey(ctx.systemX, ctx.systemY, ctx.sunIndex)] ?? {};
   return RESOURCES.map((r) => {
     const mid = midPrice(ctx, r.id, supply);
     const live = mid * pressureFactor(decayedPressure(entries[r.id], now));
+    const t = terms(r.id);
     return {
       id: r.id,
       supply: supplyLevel(supply[r.id]),
       mid: round2(mid),
-      sell: Math.max(1, round2(live * (1 - MARKET_SPREAD))),
-      buy: round2(live * (1 + MARKET_SPREAD)),
+      sell: Math.max(1, round2(live * (1 - MARKET_SPREAD) * t.sellMult)),
+      buy: round2(live * (1 + MARKET_SPREAD) * t.buyMult),
       vsBase: round2(mid / r.value),
+      refused: t.refused,
     };
   });
 }
 
 export interface TradeResult {
   ok: boolean;
-  reason?: 'none-to-sell' | 'no-credits' | 'no-cargo-space' | 'bad-amount';
+  reason?: 'none-to-sell' | 'no-credits' | 'no-cargo-space' | 'bad-amount' | 'refused';
   units: number;
   /** Credits paid to you (sell) or by you (buy), rounded to whole credits. */
   credits: number;
@@ -153,17 +161,20 @@ export function sell(
   id: ResourceId,
   units: number,
   held: number,
-  now: number
+  now: number,
+  terms: TermsFor = NO_TERMS
 ): TradeResult {
   const n = Math.min(Math.floor(units), Math.floor(held));
   if (!Number.isFinite(units) || units <= 0) return { ok: false, reason: 'bad-amount', units: 0, credits: 0, state };
+  const t = terms(id);
+  if (t.refused) return { ok: false, reason: 'refused', units: 0, credits: 0, state };
   if (n <= 0) return { ok: false, reason: 'none-to-sell', units: 0, credits: 0, state };
   const key = marketKey(ctx.systemX, ctx.systemY, ctx.sunIndex);
   const mid = midPrice(ctx, id);
   let p = decayedPressure(state[key]?.[id], now);
   let total = 0;
   for (let i = 0; i < n; i++) {
-    total += Math.max(1, mid * pressureFactor(p) * (1 - MARKET_SPREAD));
+    total += Math.max(1, mid * pressureFactor(p) * (1 - MARKET_SPREAD) * t.sellMult);
     p += 1;
   }
   return { ok: true, units: n, credits: Math.round(total), state: writePressure(state, key, id, p, now) };
@@ -177,9 +188,12 @@ export function buy(
   units: number,
   credits: number,
   cargoFree: number,
-  now: number
+  now: number,
+  terms: TermsFor = NO_TERMS
 ): TradeResult {
   if (!Number.isFinite(units) || units <= 0) return { ok: false, reason: 'bad-amount', units: 0, credits: 0, state };
+  const t = terms(id);
+  if (t.refused) return { ok: false, reason: 'refused', units: 0, credits: 0, state };
   const want = Math.min(Math.floor(units), Math.floor(cargoFree));
   if (want <= 0) return { ok: false, reason: 'no-cargo-space', units: 0, credits: 0, state };
   const key = marketKey(ctx.systemX, ctx.systemY, ctx.sunIndex);
@@ -188,7 +202,7 @@ export function buy(
   let total = 0;
   let n = 0;
   while (n < want) {
-    const price = mid * pressureFactor(p) * (1 + MARKET_SPREAD);
+    const price = mid * pressureFactor(p) * (1 + MARKET_SPREAD) * t.buyMult;
     if (Math.round(total + price) > credits) break;
     total += price;
     p -= 1;
@@ -203,7 +217,8 @@ export function sellAll(
   ctx: MarketContext,
   state: MarketState,
   cargo: ResourceBag,
-  now: number
+  now: number,
+  terms: TermsFor = NO_TERMS
 ): { credits: number; sold: Partial<ResourceBag>; state: MarketState } {
   let s = state;
   let credits = 0;
@@ -211,7 +226,7 @@ export function sellAll(
   for (const r of RESOURCES) {
     const held = cargo[r.id] ?? 0;
     if (held < 1) continue;
-    const res = sell(ctx, s, r.id, held, held, now);
+    const res = sell(ctx, s, r.id, held, held, now, terms);
     if (!res.ok) continue;
     s = res.state;
     credits += res.credits;
