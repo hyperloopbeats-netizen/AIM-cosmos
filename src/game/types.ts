@@ -18,7 +18,8 @@ export type ActiveDrawer =
   | 'agents'
   | 'daemons'
   | 'kernel'
-  | 'market';
+  | 'market'
+  | 'codex';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -417,6 +418,8 @@ export interface SaveData {
   sideMission?: import('./missions').SideMission | null;
   /** Trade pressure left by the player in each system's market (roadmap item 10). */
   marketState?: import('./market').MarketState;
+  /** Species, worlds, finds and the ship's log (roadmap item 12). */
+  codex?: import('./codex').CodexState;
 }
 
 export interface SurfaceNodeHUD {
