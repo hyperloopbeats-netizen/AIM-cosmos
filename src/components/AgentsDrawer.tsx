@@ -48,7 +48,10 @@ export function AgentsDrawer({
   const [vectraLoading, setVectraLoading] = useState(false);
   const [vectraError, setVectraError] = useState<string | null>(null);
 
+  const [vectraNote, setVectraNote] = useState<string | null>(null);
+
   const [floraPrompt, setFloraPrompt] = useState('');
+  const [floraNote, setFloraNote] = useState<string | null>(null);
   const [floraResult, setFloraResult] = useState<FloraAnalysis | null>(null);
   const [floraLoading, setFloraLoading] = useState(false);
   const [floraError, setFloraError] = useState<string | null>(null);
@@ -79,6 +82,7 @@ export function AgentsDrawer({
         setVectraError(data?.error || 'VECTRA request failed.');
       } else {
         setVectraResult(data as VectraRecommendation);
+        setVectraNote(typeof data?.note === 'string' ? data.note : null);
       }
     } catch {
       setVectraError('Unable to reach VECTRA server route.');
@@ -98,6 +102,7 @@ export function AgentsDrawer({
           prompt: floraPrompt,
           context: {
             planetName: planet.name,
+            planetSeed: planet.seed,
             biome: terrain.biome,
             tempC: planet.tempC,
             gravityG: planet.gravityG,
@@ -112,6 +117,7 @@ export function AgentsDrawer({
         setFloraError(data?.error || 'FLORA request failed.');
       } else {
         setFloraResult(data as FloraAnalysis);
+        setFloraNote(typeof data?.note === 'string' ? data.note : null);
       }
     } catch {
       setFloraError('Unable to reach FLORA server route.');
@@ -197,6 +203,7 @@ export function AgentsDrawer({
               <div className="bg-slate-950/80 border border-slate-800 rounded p-3 space-y-2.5 text-xs">
                 <div className="font-display font-semibold text-white text-sm">{vectraResult.strategyTitle}</div>
                 <p className="text-slate-300 leading-relaxed">{vectraResult.rationale}</p>
+                {vectraNote && <p className="text-[11px] text-slate-500">{vectraNote}</p>}
                 <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px] border-t hud-divider pt-2">
                   <div>
                     <span className="text-slate-400">Target Pixel</span>
@@ -270,6 +277,7 @@ export function AgentsDrawer({
                 </div>
                 <p className="text-slate-300 leading-relaxed">{floraResult.fieldLog}</p>
                 <p className="text-slate-400 text-[11px] border-t hud-divider pt-2">{floraResult.symbiosisNote}</p>
+                {floraNote && <p className="text-[11px] text-slate-500">{floraNote}</p>}
                 <button
                   type="button"
                   onClick={() => onApplyFloraPreset(floraResult)}
