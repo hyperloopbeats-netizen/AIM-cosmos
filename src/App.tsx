@@ -38,6 +38,7 @@ import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal
 import { parseShipBlueprint } from './game/shipDsl';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
 import { landingCheck } from './game/landingRules';
+import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import {
   clearSave,
@@ -156,6 +157,9 @@ export default function App() {
   const saveLockedRef = useRef(false);
   const lastSaveFailureRef = useRef<string | null>(null);
   const canvasMountRef = useRef<HTMLDivElement>(null);
+  // Where AETHER-01 actually is: which planet, and whether it is parked on the surface.
+  const shipPlanetIdRef = useRef<string | null>(null);
+  const shipOnSurfaceRef = useRef(false);
   const engineRef = useRef<CosmosWorldEngine | null>(null);
   const wasm = useMemo(() => initWasmKernelSync().exports, []);
 
@@ -1126,6 +1130,11 @@ export default function App() {
       }
       cosmosAudio.playWarp();
       engineRef.current?.triggerWarpEffect();
+      // Jumping from a parked ship includes the launch burn; you arrive in orbit of the first planet.
+      const launch = shipOnSurfaceRef.current ? launchFuel(planet, upgrades.warpDrive) : 0;
+      shipOnSurfaceRef.current = false;
+      shipPlanetIdRef.current = `${tx}:${ty}:${getSunInSystem(tx, ty, tSun).sunIndex}:0`;
+      if (launch > 0) setRawStats((s) => ({ ...s, fuel: Math.max(0, Number((s.fuel - launch).toFixed(1))) }));
       setSystemX(tx);
       setSystemY(ty);
       setSunIndex(tSun);
@@ -1149,7 +1158,7 @@ export default function App() {
       });
       showToast(`Warped to (${tx}, ${ty}) · ${describeRoute(route)}`);
     },
-    [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast]
+    [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast, planet, upgrades.warpDrive]
   );
 
   const handleLandPlanet = useCallback((idx: number) => {
@@ -1172,17 +1181,69 @@ export default function App() {
     setRawStats((s) => ({ ...s, planetsLanded: s.planetsLanded + 1 }));
   }, [planets, upgrades.atmosShield, baseRecords, showToast]);
 
-  // Every route to the surface (landing, leaving the cabin, a base warp) goes through this check,
-  // so an extreme world can't be reached on foot without the shield it needs.
+  // Flight rules on every view change (orbital mechanics v2):
+  //  - taking off from a surface burns launch fuel, more on heavy worlds
+  //  - arriving on another planet's surface is a Hohmann transfer, cheaper in a window
+  //  - extreme worlds need the Atmos Shield tier they call for
+  // Every route to the surface (landing, leaving the cabin, a base warp) goes through here.
   useEffect(() => {
+    if (shipPlanetIdRef.current === null) shipPlanetIdRef.current = planet.id;
+    const wasOnSurface = shipOnSurfaceRef.current;
+    const shipPlanet = planets.find((p) => p.id === shipPlanetIdRef.current) ?? planet;
+
+    if (wasOnSurface && (viewMode === 'orbit' || viewMode === 'atlas')) {
+      shipOnSurfaceRef.current = false;
+      const cost = launchFuel(shipPlanet, upgrades.warpDrive);
+      setRawStats((s) => {
+        if (s.fuel >= cost) return { ...s, fuel: Number((s.fuel - cost).toFixed(1)) };
+        // Not enough fuel: an emergency burn strains the hull instead of stranding you.
+        const shortfall = cost - s.fuel;
+        return { ...s, fuel: 0, hull: Math.max(1, Math.round(s.hull - shortfall * 3)) };
+      });
+      showToast(`Launch burn from ${shipPlanet.name}: ${cost} fuel`);
+      return;
+    }
+
     if (viewMode !== 'surface') return;
+    if (wasOnSurface && shipPlanet.id === planet.id) return;
+
     // A planet where you already built a base stays reachable.
-    if (baseRecords.some((b) => b.planetId === planet.id)) return;
-    const check = landingCheck(planet, upgrades.atmosShield);
-    if (check.ok) return;
-    setViewMode('orbit');
-    showToast(`${planet.name} is too ${check.landingClass} to land on. Needs Atmos Shield T${check.requiredTier}.`);
-  }, [viewMode, planet, upgrades.atmosShield, baseRecords, showToast]);
+    if (!baseRecords.some((b) => b.planetId === planet.id)) {
+      const check = landingCheck(planet, upgrades.atmosShield);
+      if (!check.ok) {
+        setViewMode('orbit');
+        showToast(`${planet.name} is too ${check.landingClass} to land on. Needs Atmos Shield T${check.requiredTier}.`);
+        return;
+      }
+    }
+    if (shipPlanet.id !== planet.id) {
+      const quote = quoteTransfer(shipPlanet, planet, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive);
+      if (rawStats.fuel < quote.fuel) {
+        setViewMode('orbit');
+        showToast(`Transfer to ${planet.name} needs ${quote.fuel} fuel`);
+        return;
+      }
+      setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - quote.fuel).toFixed(1)) }));
+      showToast(
+        `Transfer to ${planet.name}: ${quote.fuel} fuel${quote.inWindow ? ' (in window)' : ` (window in ${quote.secondsToWindow}s)`}`
+      );
+    }
+    shipPlanetIdRef.current = planet.id;
+    shipOnSurfaceRef.current = true;
+    // Only view and planet changes should run this; fuel and upgrades are read as they are now.
+  }, [viewMode, planet]);
+
+  /** Fuel label for landing on a planet in this system, for the Atlas. */
+  const transferLabelFor = useCallback(
+    (idx: number): string | null => {
+      const target = planets[idx];
+      const from = planets.find((p) => p.id === shipPlanetIdRef.current);
+      if (!target || !from || from.id === target.id) return null;
+      const q = quoteTransfer(from, target, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive);
+      return q.inWindow ? `${q.fuel} fuel, window` : `${q.fuel} fuel`;
+    },
+    [planets, sun.massSolar, upgrades.warpDrive]
+  );
 
   const handleUpgrade = useCallback(
     (id: UpgradeId) => {
@@ -1414,6 +1475,7 @@ export default function App() {
           warpEfficiency={matrixBonuses.warpEfficiency}
           onJumpToSystem={handleJumpToSystem}
           planRouteTo={(x, y) => planWarpRoute(x, y)}
+          transferLabelFor={transferLabelFor}
           onSelectSun={(idx) => {
             cosmosAudio.playClick();
             setSunIndex(idx);
@@ -1951,6 +2013,9 @@ export default function App() {
             }
             const nextVisited = visitedSystems.has(rec.systemKey) ? visitedSystems : new Set(visitedSystems).add(rec.systemKey);
             setVisitedSystems(nextVisited);
+            // The base warp delivers you straight to the base's surface.
+            shipPlanetIdRef.current = rec.planetId;
+            shipOnSurfaceRef.current = true;
             setRawStats((s) => ({ ...s, fuel: Math.max(0, s.fuel - cost), systemsVisited: nextVisited.size }));
             setSystemX(rec.systemX);
             setSystemY(rec.systemY);
