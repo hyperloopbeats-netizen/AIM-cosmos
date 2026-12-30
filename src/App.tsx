@@ -86,6 +86,7 @@ import {
   type CrewState,
 } from './game/crew';
 import { daemonLevel } from './game/daemonOps';
+import { PLANET_RADIUS } from './game/generators';
 import { ShipCombatModal } from './components/ShipCombatModal';
 import { HubModal } from './components/HubModal';
 import { applyItem, hubApi, itemLabel, loadIdentity, saveIdentity, type HubIdentity, type HubItem } from './game/hubClient';
@@ -485,7 +486,7 @@ export default function App() {
       evaluateBaseProtection(
         telemetry.playerDir ?? [0, 1, 0],
         planetStructures,
-        56,
+        PLANET_RADIUS,
         viewMode === 'cabin' || viewMode === 'orbit' || viewMode === 'atlas'
       ),
     [telemetry.playerDir, planetStructures, viewMode]

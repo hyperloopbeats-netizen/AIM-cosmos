@@ -1,4 +1,5 @@
 import type { PlacedStructure, StructureKind } from './types';
+import { PLANET_RADIUS } from './generators';
 
 export interface GalacticBaseRecord {
   id: string;
@@ -75,7 +76,7 @@ export function buildPlanetMapPins(
   planetStructures: PlacedStructure[],
   playerDir: [number, number, number],
   shipDir: [number, number, number] = [0, 1, 0],
-  planetRadius = 56
+  planetRadius = PLANET_RADIUS
 ): PlanetMapPin[] {
   const pins: PlanetMapPin[] = [];
 
