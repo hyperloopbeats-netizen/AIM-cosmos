@@ -390,7 +390,11 @@ export function createAetherShipModel(anisotropy = 4): ShipModelHandles {
     solar_vane: new THREE.BoxGeometry(1.15, 0.06, 0.68),
     shield_coil: new THREE.TorusGeometry(0.55, 0.07, 8, 20),
     sensor_dish: new THREE.ConeGeometry(0.45, 0.28, 12),
-  };
+    reactor: new THREE.CylinderGeometry(0.32, 0.32, 0.7, 14),
+    fuel_tank: new THREE.CapsuleGeometry(0.28, 0.8, 4, 10),
+    mining_rig: new THREE.ConeGeometry(0.22, 0.75, 8),
+    thruster: new THREE.CylinderGeometry(0.18, 0.34, 0.6, 12),
+  } satisfies Record<ShipBlockNode['kind'], THREE.BufferGeometry>;
 
   const updateDslBlocks = (blocks: ShipBlockNode[]) => {
     while (dslGroup.children.length > 0) {
@@ -403,14 +407,16 @@ export function createAetherShipModel(anisotropy = 4): ShipModelHandles {
         color: new THREE.Color(b.color),
         roughness: b.kind === 'beacon' ? 0.15 : 0.42,
         metalness: b.kind === 'solar_vane' ? 0.8 : 0.55,
-        emissive: b.kind === 'beacon' ? new THREE.Color(b.color) : new THREE.Color(0x000000),
-        emissiveIntensity: b.kind === 'beacon' ? 0.8 : 0,
+        emissive: b.kind === 'beacon' || b.kind === 'reactor' ? new THREE.Color(b.color) : new THREE.Color(0x000000),
+        emissiveIntensity: b.kind === 'beacon' ? 0.8 : b.kind === 'reactor' ? 0.45 : 0,
       });
       const mesh = new THREE.Mesh(blockGeos[b.kind], mat);
       mesh.position.set(b.x, b.y + 1.65, b.z);
       mesh.scale.setScalar(b.scale);
       if (b.kind === 'shield_coil') mesh.rotation.x = Math.PI / 2;
       if (b.kind === 'sensor_dish') mesh.rotation.x = -Math.PI / 2.2;
+      if (b.kind === 'fuel_tank' || b.kind === 'thruster') mesh.rotation.x = Math.PI / 2;
+      if (b.kind === 'mining_rig') mesh.rotation.x = Math.PI;
       dslGroup.add(mesh);
     });
   };

@@ -44,6 +44,7 @@ import {
   type SideMission,
 } from './game/missions';
 import { parseShipBlueprint } from './game/shipDsl';
+import { applyBlueprint, blueprintEffect, scaleFlightFuel } from './game/shipParts';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
 import { landingCheck, landingRefusal } from './game/landingRules';
 import { effectiveHazard, threatProfile } from './game/difficulty';
@@ -322,12 +323,16 @@ export default function App() {
     });
     return counts;
   }, [placedStructures]);
-  const stats = useMemo(() => {
-    const base = applyShipStats(rawStats, upgrades, matrixBonuses);
-    return { ...base, cargoCapacity: base.cargoCapacity + structureCargoBonus(structureCounts) };
-  }, [rawStats, upgrades, matrixBonuses, structureCounts]);
-  const cargoUsed = useMemo(() => sumCargo(resources), [resources]);
   const dslBlocks = useMemo(() => parseShipBlueprint(shipBlueprint).blocks, [shipBlueprint]);
+  // Blueprint parts set the ship's stats, measured against the stock blueprint (roadmap item 11).
+  const blueprintFx = useMemo(() => blueprintEffect(dslBlocks, upgrades), [dslBlocks, upgrades]);
+  const flightFuelMultRef = useRef(blueprintFx.flightFuelMult);
+  flightFuelMultRef.current = blueprintFx.flightFuelMult;
+  const stats = useMemo(() => {
+    const base = applyBlueprint(applyShipStats(rawStats, upgrades, matrixBonuses), blueprintFx);
+    return { ...base, cargoCapacity: base.cargoCapacity + structureCargoBonus(structureCounts) };
+  }, [rawStats, upgrades, matrixBonuses, structureCounts, blueprintFx]);
+  const cargoUsed = useMemo(() => sumCargo(resources), [resources]);
   const upgradeLevelsTotal = useMemo(
     () => Object.values(upgrades).reduce((sum, lvl) => sum + lvl, 0),
     [upgrades]
@@ -1177,7 +1182,7 @@ export default function App() {
       cosmosAudio.playWarp();
       engineRef.current?.triggerWarpEffect();
       // Jumping from a parked ship includes the launch burn; you arrive in orbit of the first planet.
-      const launch = shipOnSurfaceRef.current ? launchFuel(planet, upgrades.warpDrive) : 0;
+      const launch = shipOnSurfaceRef.current ? scaleFlightFuel(launchFuel(planet, upgrades.warpDrive), flightFuelMultRef.current) : 0;
       shipOnSurfaceRef.current = false;
       shipPlanetIdRef.current = `${tx}:${ty}:${getSunInSystem(tx, ty, tSun).sunIndex}:0`;
       if (launch > 0) setRawStats((s) => ({ ...s, fuel: Math.max(0, Number((s.fuel - launch).toFixed(1))) }));
@@ -1241,7 +1246,7 @@ export default function App() {
 
     if (wasOnSurface && (viewMode === 'orbit' || viewMode === 'atlas')) {
       shipOnSurfaceRef.current = false;
-      const cost = launchFuel(shipPlanet, upgrades.warpDrive);
+      const cost = scaleFlightFuel(launchFuel(shipPlanet, upgrades.warpDrive), flightFuelMultRef.current);
       setRawStats((s) => {
         if (s.fuel >= cost) return { ...s, fuel: Number((s.fuel - cost).toFixed(1)) };
         // Not enough fuel: an emergency burn strains the hull instead of stranding you.
@@ -1270,7 +1275,7 @@ export default function App() {
       shipPlanet.id !== planet.id
         ? quoteTransfer(shipPlanet, planet, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive)
         : null;
-    const total = Number((descent.fuel + (quote?.fuel ?? 0)).toFixed(1));
+    const total = scaleFlightFuel(descent.fuel + (quote?.fuel ?? 0), flightFuelMultRef.current);
     if (rawStats.fuel < total) {
       setViewMode('orbit');
       showToast(`Landing on ${planet.name} needs ${total} fuel`);
@@ -1284,7 +1289,7 @@ export default function App() {
     showToast(
       quote
         ? `Transfer and landing on ${planet.name}: ${total} fuel${quote.inWindow ? ' (in window)' : ` (window in ${quote.secondsToWindow}s)`}`
-        : `Descent to ${planet.name}: ${descent.fuel} fuel, ${descent.peakG} G peak${descent.heating >= 0.3 ? `, hull heating ${Math.round(descent.heating * 100)}%` : ''}`
+        : `Descent to ${planet.name}: ${total} fuel, ${descent.peakG} G peak${descent.heating >= 0.3 ? `, hull heating ${Math.round(descent.heating * 100)}%` : ''}`
     );
     shipPlanetIdRef.current = planet.id;
     shipOnSurfaceRef.current = true;
@@ -1367,10 +1372,10 @@ export default function App() {
       const from = planets.find((p) => p.id === shipPlanetIdRef.current);
       if (!target || !from || from.id === target.id) return null;
       const q = quoteTransfer(from, target, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive);
-      const fuel = Number((q.fuel + landingFuel(target, upgrades.warpDrive)).toFixed(1));
+      const fuel = scaleFlightFuel(q.fuel + landingFuel(target, upgrades.warpDrive), flightFuelMultRef.current);
       return q.inWindow ? `${fuel} fuel, window` : `${fuel} fuel`;
     },
-    [planets, sun.massSolar, upgrades.warpDrive]
+    [planets, sun.massSolar, upgrades.warpDrive, blueprintFx.flightFuelMult]
   );
 
   const handleUpgrade = useCallback(
@@ -2320,6 +2325,7 @@ export default function App() {
       {phase === 'playing' && activeDrawer === 'kernel' && (
         <KernelDrawer
           blueprint={shipBlueprint}
+          upgrades={upgrades}
           onApplyBlueprint={(next) => {
             cosmosAudio.playCraft();
             setShipBlueprint(next);
