@@ -53,6 +53,19 @@ import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
 import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
 import { TradeTerminalModal } from './components/TradeTerminalModal';
+import { CodexModal } from './components/CodexModal';
+import {
+  createCodex,
+  recordBelt,
+  recordEvent,
+  recordHabitat,
+  recordLanding,
+  recordScan,
+  recordSkim,
+  recordSpecies,
+  systemKeyOf,
+  type CodexState,
+} from './game/codex';
 import { RESOURCES } from './game/types';
 import { BELT_COOLDOWN_SEC, BELT_FUEL, SKIM_FUEL, beltFor, getBodiesForSun, prospectBelt, skimYield } from './game/worldTypes';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
@@ -393,6 +406,7 @@ export default function App() {
   );
   // After the tutorial: the main story beat plus one side mission (roadmap item 8).
   const [marketState, setMarketState] = useState<MarketState>(() => initialSave.marketState ?? {});
+  const [codex, setCodex] = useState<CodexState>(() => initialSave.codex ?? createCodex());
   const [sideMission, setSideMission] = useState<SideMission | null>(() =>
     isSideMission(initialSave.sideMission) ? initialSave.sideMission : null
   );
@@ -460,6 +474,7 @@ export default function App() {
         worldDeltasExternal: deltasExternal,
         sideMission,
         marketState: pruneMarket(marketState, Date.now()),
+        codex,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -482,7 +497,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, showToast,
     ]
   );
 
@@ -603,6 +618,7 @@ export default function App() {
       worldDeltasExternal: Boolean(persister?.isHydrated),
       sideMission,
       marketState: pruneMarket(marketState, Date.now()),
+      codex,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -618,7 +634,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -836,6 +852,7 @@ export default function App() {
           .map(([pid, amt]) => `+${amt} ${ANIMAL_PART_META[pid as AnimalPartId].name}`)
           .join(', ');
         const curDef = callbacksStateRef.current;
+        setCodex((c) => recordSpecies(c, spec, curDef.planet, 'defeated', Date.now()));
         recordWorldDelta(curDef.planet.id, 'kill', spec.id, spec.name, curDef.telemetry.playerDir);
         showToast(`Defeated ${spec.name} · +${spec.lootAmount} ${spec.lootResource} · ${partTxt}`);
       },
@@ -843,6 +860,7 @@ export default function App() {
         const cur = callbacksStateRef.current;
         const pet = createTamedAnimal(spec, cur.planet.id, cur.planet.name, `${systemX}:${systemY}`);
         setTamedAnimals((prev) => [...prev, pet]);
+        setCodex((c) => recordSpecies(c, spec, cur.planet, 'tamed', Date.now()));
         setRawStats((prev) => ({ ...prev, researchXp: prev.researchXp + spec.xpReward * 2 }));
         recordWorldDelta(cur.planet.id, 'tame', spec.id, spec.name, cur.telemetry.playerDir);
         if (packBonusCount > 0) {
@@ -857,6 +875,8 @@ export default function App() {
         showToast(`${spec.name} is leading you to ${habitatName}! (Tame permanently locked)`);
       },
       onHabitatDiscovered: (habitat) => {
+        const curHab = callbacksStateRef.current;
+        setCodex((c) => recordHabitat(c, habitat.name, curHab.planet, Date.now()));
         setResources((prev) => ({
           ...prev,
           [habitat.protectedResource]: (prev[habitat.protectedResource] ?? 0) + habitat.lootBonus,
@@ -930,6 +950,7 @@ export default function App() {
           cur.telemetry.causalBiomeLabel ?? cur.planet.biome,
           cur.telemetry.playerDir,
         );
+        setCodex((c) => recordScan(c, cur.planet, Date.now()));
         if (isNew) {
           setScannedPlanets((prev) => new Set(prev).add(cur.planet.id));
           showToast(`New flora species logged · +${xpGain} XP`);
@@ -1186,6 +1207,7 @@ export default function App() {
       shipOnSurfaceRef.current = false;
       shipPlanetIdRef.current = `${tx}:${ty}:${getSunInSystem(tx, ty, tSun).sunIndex}:0`;
       if (launch > 0) setRawStats((s) => ({ ...s, fuel: Math.max(0, Number((s.fuel - launch).toFixed(1))) }));
+      setCodex((c) => recordEvent(c, `Jumped to ${getStarSystem(tx, ty).name}.`, Date.now()));
       setSystemX(tx);
       setSystemY(ty);
       setSunIndex(tSun);
@@ -1293,6 +1315,7 @@ export default function App() {
     );
     shipPlanetIdRef.current = planet.id;
     shipOnSurfaceRef.current = true;
+    setCodex((c) => recordLanding(c, planet, Date.now()));
     // Only view and planet changes should run this; fuel and upgrades are read as they are now.
   }, [viewMode, planet]);
 
@@ -1321,6 +1344,7 @@ export default function App() {
         gasGiantsSkimmed: (s.gasGiantsSkimmed ?? 0) + 1,
       }));
       setResources((r) => ({ ...r, helium3: r.helium3 + gained }));
+      setCodex((c) => recordSkim(c, p, Date.now()));
       showToast(`Skimmed ${p.name}: +${gained} helium-3${y.hullDamage > 0 ? `, hull -${y.hullDamage}` : ''}`);
     },
     [planets, rawStats.fuel, stats.cargoCapacity, cargoUsed, upgrades.atmosShield, showToast]
@@ -1362,8 +1386,9 @@ export default function App() {
       for (const [k, v] of Object.entries(taken)) next[k as ResourceId] += v ?? 0;
       return next;
     });
+    setCodex((c) => recordBelt(c, systemKeyOf(sun), belt.label, now));
     showToast(`Prospected ${belt.label}: ${Object.entries(taken).map(([k, v]) => `+${v} ${k}`).join(', ') || 'nothing'}`);
-  }, [belt, rawStats.fuel, stats.cargoCapacity, cargoUsed, sun.seed, showToast]);
+  }, [belt, rawStats.fuel, stats.cargoCapacity, cargoUsed, sun, showToast]);
 
   /** Fuel label for landing on a planet in this system, for the Atlas. */
   const transferLabelFor = useCallback(
@@ -2161,6 +2186,15 @@ export default function App() {
             cosmosAudio.playPickup();
             showToast(`Sold ${qty} ${ANIMAL_PART_META[partId].name} for ${val} cr`);
           }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'codex' && (
+        <CodexModal
+          codex={codex}
+          currentSystem={systemKeyOf(sun)}
+          currentSystemName={system.name}
           onClose={() => setActiveDrawer(null)}
         />
       )}
