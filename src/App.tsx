@@ -36,6 +36,7 @@ import { UPGRADE_SPECS, applyShipStats, canAffordUpgrade, sumCargo } from './gam
 import { canAffordStructure, getStructureBlueprint, structureCargoBonus } from './game/gameplay';
 import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal } from './game/goals';
 import { parseShipBlueprint } from './game/shipDsl';
+import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import {
   clearSave,
@@ -1089,10 +1090,35 @@ export default function App() {
     }
   }, []);
 
+  // One set of warp rules for the Atlas estimate, system jumps and base warps.
+  const warpDrive = useMemo(
+    () => ({ tier: upgrades.warpDrive, efficiency: matrixBonuses.warpEfficiency, range: stats.warpRange }),
+    [upgrades.warpDrive, matrixBonuses.warpEfficiency, stats.warpRange]
+  );
+  const planWarpRoute = useCallback(
+    (tx: number, ty: number, targetBaseId?: string): WarpRoute | null => {
+      const here = currentBase(baseRecords, { systemX, systemY, sunIndex, planetIndex: safePlanetIndex });
+      return planRoute(
+        { x: systemX, y: systemY, baseId: here?.id },
+        { x: tx, y: ty, baseId: targetBaseId },
+        warpDrive,
+        baseRecords,
+        galacticNet.edges,
+        galacticNet.warpFuelDiscount
+      );
+    },
+    [baseRecords, systemX, systemY, sunIndex, safePlanetIndex, warpDrive, galacticNet]
+  );
+
   const handleJumpToSystem = useCallback(
     (tx: number, ty: number, tSun: number) => {
-      const dist = distanceBetweenSystems(systemX, systemY, tx, ty);
-      const cost = wasm.calcWarpFuel(dist, upgrades.warpDrive, matrixBonuses.warpEfficiency);
+      const route = planWarpRoute(tx, ty);
+      if (!route) {
+        const dist = distanceBetweenSystems(systemX, systemY, tx, ty);
+        showToast(`Out of warp range (${Math.round(dist)}/${Math.round(warpDrive.range)})`);
+        return;
+      }
+      const cost = route.fuel;
       if (rawStats.fuel < cost) {
         showToast(`Need ${cost.toFixed(1)} fuel to jump`);
         return;
@@ -1120,9 +1146,9 @@ export default function App() {
         }));
         return next;
       });
-      showToast(`Warped to (${tx}, ${ty})`);
+      showToast(`Warped to (${tx}, ${ty}) · ${describeRoute(route)}`);
     },
-    [systemX, systemY, wasm, upgrades.warpDrive, matrixBonuses.warpEfficiency, rawStats.fuel, showToast]
+    [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast]
   );
 
   const handleLandPlanet = useCallback((idx: number) => {
@@ -1366,6 +1392,7 @@ export default function App() {
           warpRange={stats.warpRange}
           warpEfficiency={matrixBonuses.warpEfficiency}
           onJumpToSystem={handleJumpToSystem}
+          planRouteTo={(x, y) => planWarpRoute(x, y)}
           onSelectSun={(idx) => {
             cosmosAudio.playClick();
             setSunIndex(idx);
@@ -1881,7 +1908,29 @@ export default function App() {
             engineRef.current?.teleportToPlanetDir(dir);
             showToast(`Fast-traveled to ${label}`);
           }}
+          warpCostLabel={(rec) => {
+            if (rec.systemX === systemX && rec.systemY === systemY && rec.sunIndex === sunIndex && rec.planetIndex === safePlanetIndex) {
+              return 'here';
+            }
+            const r = planWarpRoute(rec.systemX, rec.systemY, rec.id);
+            return r ? `${r.fuel} fuel` : 'out of range';
+          }}
           onWarpToBase={(rec) => {
+            const sameSpot =
+              rec.systemX === systemX && rec.systemY === systemY && rec.sunIndex === sunIndex && rec.planetIndex === safePlanetIndex;
+            const route = sameSpot ? null : planWarpRoute(rec.systemX, rec.systemY, rec.id);
+            if (!sameSpot && !route) {
+              showToast(`${rec.planetName} is out of warp range. Build a warp gate at both ends to link them.`);
+              return;
+            }
+            const cost = route?.fuel ?? 0;
+            if (rawStats.fuel < cost) {
+              showToast(`Need ${cost.toFixed(1)} fuel to warp to ${rec.planetName}`);
+              return;
+            }
+            const nextVisited = visitedSystems.has(rec.systemKey) ? visitedSystems : new Set(visitedSystems).add(rec.systemKey);
+            setVisitedSystems(nextVisited);
+            setRawStats((s) => ({ ...s, fuel: Math.max(0, s.fuel - cost), systemsVisited: nextVisited.size }));
             setSystemX(rec.systemX);
             setSystemY(rec.systemY);
             setSunIndex(rec.sunIndex);
@@ -1890,7 +1939,7 @@ export default function App() {
             setActiveDrawer(null);
             engineRef.current?.triggerWarpEffect();
             engineRef.current?.teleportToPlanetDir(rec.anchorDir);
-            showToast(`Warp-linked to ${rec.planetName} (${rec.systemName})`);
+            showToast(`Warp-linked to ${rec.planetName} (${rec.systemName})${route ? ` · ${describeRoute(route)}` : ''}`);
           }}
           onStartBuildKind={(kind) => {
             setViewMode('surface');

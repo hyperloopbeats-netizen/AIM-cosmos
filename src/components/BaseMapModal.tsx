@@ -16,6 +16,8 @@ interface BaseMapModalProps {
   playerDir: [number, number, number];
   onTeleportToDir: (dir: [number, number, number], label: string) => void;
   onWarpToBase: (record: GalacticBaseRecord) => void;
+  /** Fuel label for warping to a base, from the same planner the warp charges with. */
+  warpCostLabel?: (record: GalacticBaseRecord) => string;
   onStartBuildKind: (kind: StructureKind) => void;
   onClose: () => void;
 }
@@ -29,6 +31,7 @@ export function BaseMapModal({
   playerDir,
   onTeleportToDir,
   onWarpToBase,
+  warpCostLabel,
   onStartBuildKind,
   onClose,
 }: BaseMapModalProps) {
@@ -339,7 +342,7 @@ export function BaseMapModal({
                       onClick={() => onWarpToBase(b)}
                       className="px-3 py-1.5 rounded bg-purple-500 hover:bg-purple-400 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                     >
-                      <Link2 className="w-3.5 h-3.5" /> Jump
+                      <Link2 className="w-3.5 h-3.5" /> Jump{warpCostLabel ? ` · ${warpCostLabel(b)}` : ''}
                     </button>
                   </div>
                 ))}
