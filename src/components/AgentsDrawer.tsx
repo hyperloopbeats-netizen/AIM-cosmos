@@ -22,6 +22,9 @@ interface AgentsDrawerProps {
   resources: ResourceBag;
   stats: ShipStats;
   unlockedCount: number;
+  /** Crew memory and trust lines sent with each question (roadmap item 21). */
+  vectraMemory?: string;
+  floraMemory?: string;
   onPlotCourse: (x: number, y: number, sunIdx: number) => void;
   onApplyFloraPreset: (analysis: FloraAnalysis) => void;
   onClose: () => void;
@@ -38,6 +41,8 @@ export function AgentsDrawer({
   resources,
   stats,
   unlockedCount,
+  vectraMemory = '',
+  floraMemory = '',
   onPlotCourse,
   onApplyFloraPreset,
   onClose,
@@ -73,6 +78,7 @@ export function AgentsDrawer({
             fuel: Math.round(stats.fuel),
             warpRange: stats.warpRange,
             unlockedCount,
+            memory: vectraMemory,
             currentBiome: terrain.biome,
           },
         }),
@@ -108,6 +114,7 @@ export function AgentsDrawer({
             gravityG: planet.gravityG,
             terrain,
             atmosphere,
+            memory: floraMemory,
             flora,
           },
         }),

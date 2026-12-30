@@ -37,6 +37,7 @@ import {
   Truck,
   Flag,
   Users,
+  HeartHandshake,
   X,
   Radio,
   Eye,
@@ -1011,6 +1012,7 @@ export function HudShell({
                 <ToolBtn icon={<Truck className="w-3 h-3" />} label="Freight" compact active={activeDrawer === 'logistics'} onClick={() => openDrawerAndCloseTools('logistics')} />
                 <ToolBtn icon={<Flag className="w-3 h-3" />} label="Factions" compact active={activeDrawer === 'factions'} onClick={() => openDrawerAndCloseTools('factions')} />
                 <ToolBtn icon={<Users className="w-3 h-3" />} label="Colonies" compact active={activeDrawer === 'colonies'} onClick={() => openDrawerAndCloseTools('colonies')} />
+                <ToolBtn icon={<HeartHandshake className="w-3 h-3" />} label="Crew" compact active={activeDrawer === 'crew'} onClick={() => openDrawerAndCloseTools('crew')} />
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">

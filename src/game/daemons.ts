@@ -85,6 +85,8 @@ export interface DaemonTickContext {
   powered?: Set<string>;
   /** Daemons posted at a colony or rig: they keep working and levelling there, with no ship output. */
   posted?: Record<string, unknown>;
+  /** Speed by squad from crew trust (roadmap item 21): 1.1 loyal, 0.9 wary. */
+  squadSpeed?: Partial<Record<DaemonSquad, number>>;
 }
 
 export interface DaemonTickResult {
@@ -131,7 +133,7 @@ export function stepDaemons(daemons: DaemonState[], ctx: DaemonTickContext): Dae
     if (!away && ctx.powered && !ctx.powered.has(d.id)) {
       return d.lastOutput === 'No power' ? d : { ...d, lastOutput: 'No power' };
     }
-    const effInterval = Math.max(2.5, d.intervalSec / (1 + ctx.speedMult));
+    const effInterval = Math.max(2.5, d.intervalSec / ((1 + ctx.speedMult) * (ctx.squadSpeed?.[d.squad] ?? 1)));
     let progress = d.progress + ctx.dt / effInterval;
     if (progress < 1) {
       return { ...d, progress };

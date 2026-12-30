@@ -188,6 +188,8 @@ export interface VectraContext {
   unlockedCount: number;
   currentBiome: Biome;
   resources: Record<Resource, number>;
+  /** What this crew member remembers of the voyage, and their trust (roadmap item 21). */
+  memory: string;
 }
 
 export function sanitizeVectraContext(raw: unknown): VectraContext {
@@ -204,6 +206,7 @@ export function sanitizeVectraContext(raw: unknown): VectraContext {
     unlockedCount: Math.round(clampNum(c.unlockedCount, 0, 10_000, 0)),
     currentBiome: pickEnum(c.currentBiome, BIOMES, 'verdant'),
     resources,
+    memory: cleanText(c.memory, 400),
   };
 }
 
@@ -249,6 +252,8 @@ export interface FloraContext {
   terrain: Record<string, number>;
   atmosphere: Record<string, number>;
   flora: Record<string, number | string>;
+  /** What FLORA remembers of the voyage, and FLORA's trust (roadmap item 21). */
+  memory: string;
 }
 
 export function sanitizeFloraContext(raw: unknown): FloraContext {
@@ -263,6 +268,7 @@ export function sanitizeFloraContext(raw: unknown): FloraContext {
     terrain: pickRanges(c.terrain, TERRAIN_RANGES),
     atmosphere: pickRanges(c.atmosphere, ATMOS_RANGES),
     flora: { ...pickRanges(floraSrc, FLORA_RANGES), style: pickEnum(floraSrc.style, FLORA_STYLES, 'fern') },
+    memory: cleanText(c.memory, 400),
   };
 }
 
