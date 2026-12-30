@@ -50,6 +50,9 @@ import { effectiveHazard, threatProfile } from './game/difficulty';
 import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
+import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
+import { TradeTerminalModal } from './components/TradeTerminalModal';
+import { RESOURCES } from './game/types';
 import { BELT_COOLDOWN_SEC, BELT_FUEL, SKIM_FUEL, beltFor, getBodiesForSun, prospectBelt, skimYield } from './game/worldTypes';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import {
@@ -384,6 +387,7 @@ export default function App() {
     [stats, unlockedMatrix.size, placedStructures.length, upgradeLevelsTotal, hasCustomTerrain, visitedCabin, usedFlight, claimedGoals]
   );
   // After the tutorial: the main story beat plus one side mission (roadmap item 8).
+  const [marketState, setMarketState] = useState<MarketState>(() => initialSave.marketState ?? {});
   const [sideMission, setSideMission] = useState<SideMission | null>(() =>
     isSideMission(initialSave.sideMission) ? initialSave.sideMission : null
   );
@@ -450,6 +454,7 @@ export default function App() {
         worldDeltas,
         worldDeltasExternal: deltasExternal,
         sideMission,
+        marketState: pruneMarket(marketState, Date.now()),
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -472,7 +477,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, showToast,
     ]
   );
 
@@ -592,6 +597,7 @@ export default function App() {
       worldDeltas,
       worldDeltasExternal: Boolean(persister?.isHydrated),
       sideMission,
+      marketState: pruneMarket(marketState, Date.now()),
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -607,7 +613,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1453,6 +1459,53 @@ export default function App() {
     [claimedGoals, showToast]
   );
 
+  const marketCtx = useMemo(() => ({ systemX, systemY, sunIndex, planets }), [systemX, systemY, sunIndex, planets]);
+
+  const handleMarketSell = useCallback(
+    (id: ResourceId, units: number) => {
+      const res = marketSell(marketCtx, marketState, id, units, resources[id] ?? 0, Date.now());
+      if (!res.ok) return;
+      setMarketState(res.state);
+      setResources((r) => ({ ...r, [id]: Math.max(0, (r[id] ?? 0) - res.units) }));
+      setRawStats((s) => ({ ...s, credits: s.credits + res.credits, unitsSold: (s.unitsSold ?? 0) + res.units }));
+      cosmosAudio.playPickup();
+      showToast(`Sold ${res.units} ${RESOURCES.find((r) => r.id === id)?.name ?? id} for ${res.credits} cr`);
+    },
+    [marketCtx, marketState, resources, showToast]
+  );
+
+  const handleMarketBuy = useCallback(
+    (id: ResourceId, units: number) => {
+      const free = Math.max(0, stats.cargoCapacity - cargoUsed);
+      const res = marketBuy(marketCtx, marketState, id, units, rawStats.credits, free, Date.now());
+      if (!res.ok) {
+        showToast(res.reason === 'no-cargo-space' ? 'Cargo hold is full' : 'Not enough credits');
+        return;
+      }
+      setMarketState(res.state);
+      setResources((r) => ({ ...r, [id]: (r[id] ?? 0) + res.units }));
+      setRawStats((s) => ({ ...s, credits: s.credits - res.credits }));
+      cosmosAudio.playClick();
+      showToast(`Bought ${res.units} ${RESOURCES.find((r) => r.id === id)?.name ?? id} for ${res.credits} cr`);
+    },
+    [marketCtx, marketState, rawStats.credits, stats.cargoCapacity, cargoUsed, showToast]
+  );
+
+  const handleMarketSellAll = useCallback(() => {
+    const res = marketSellAll(marketCtx, marketState, resources, Date.now());
+    const units = Object.values(res.sold).reduce((a, v) => a + (v ?? 0), 0);
+    if (units === 0) return;
+    setMarketState(res.state);
+    setResources((r) => {
+      const next = { ...r };
+      for (const [id, n] of Object.entries(res.sold) as [ResourceId, number][]) next[id] = Math.max(0, (next[id] ?? 0) - n);
+      return next;
+    });
+    setRawStats((s) => ({ ...s, credits: s.credits + res.credits, unitsSold: (s.unitsSold ?? 0) + units }));
+    cosmosAudio.playPickup();
+    showToast(`Sold ${units} units of cargo for ${res.credits} cr`);
+  }, [marketCtx, marketState, resources, showToast]);
+
   const handleGoalAction = useCallback(
     (action: GoalActionType) => {
       cosmosAudio.playClick();
@@ -1478,6 +1531,8 @@ export default function App() {
         setViewMode('surface');
         setBuildMode(true);
         setActiveDrawer(null);
+      } else if (action === 'open_market') {
+        setActiveDrawer('market');
       } else if (action === 'toggle_flight') {
         setViewMode('surface');
         setActiveDrawer(null);
@@ -2101,6 +2156,20 @@ export default function App() {
             cosmosAudio.playPickup();
             showToast(`Sold ${qty} ${ANIMAL_PART_META[partId].name} for ${val} cr`);
           }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && activeDrawer === 'market' && (
+        <TradeTerminalModal
+          systemLabel={system.name}
+          quotes={quoteMarket(marketCtx, marketState, Date.now())}
+          cargo={resources}
+          credits={rawStats.credits}
+          cargoFree={Math.max(0, stats.cargoCapacity - cargoUsed)}
+          onSell={handleMarketSell}
+          onBuy={handleMarketBuy}
+          onSellAll={handleMarketSellAll}
           onClose={() => setActiveDrawer(null)}
         />
       )}

@@ -154,7 +154,7 @@ export function storyGoal(ctx: MissionContext): MissionGoal | null {
 
 // ---------- side missions ----------
 
-type CounterKey = 'nodesMined' | 'floraScanned' | 'creaturesDefeated' | 'cratesLooted' | 'systemsVisited' | 'planetsLanded' | 'gasGiantsSkimmed' | 'beltRuns';
+type CounterKey = 'nodesMined' | 'floraScanned' | 'creaturesDefeated' | 'cratesLooted' | 'systemsVisited' | 'planetsLanded' | 'gasGiantsSkimmed' | 'beltRuns' | 'unitsSold';
 
 interface SideTemplate {
   kind: string;
@@ -179,6 +179,7 @@ const SIDE_TEMPLATES: SideTemplate[] = [
   { kind: 'land', counter: 'planetsLanded', min: 2, max: 3, title: 'Touch and Go', summary: (n) => `Test the landing gear. Make ${n} landings.`, unit: 'landings', creditsPer: 22, xpPer: 14, actionType: 'open_atlas', actionLabel: 'Open Star Atlas' },
   { kind: 'skim', counter: 'gasGiantsSkimmed', min: 1, max: 3, title: 'Helium Harvest', summary: (n) => `A fuel depot is running dry. Make ${n} skim pass${n > 1 ? 'es' : ''} through a gas giant.`, unit: 'passes', creditsPer: 45, xpPer: 30, actionType: 'open_atlas', actionLabel: 'Open Star Atlas' },
   { kind: 'prospect', counter: 'beltRuns', min: 1, max: 3, title: 'Belt Prospecting', summary: (n) => `Assay an asteroid belt ${n} time${n > 1 ? 's' : ''} for a mining guild.`, unit: 'runs', creditsPer: 40, xpPer: 26, actionType: 'open_atlas', actionLabel: 'Open Star Atlas' },
+  { kind: 'freight', counter: 'unitsSold', min: 20, max: 50, title: 'Freight Contract', summary: (n) => `A trading house wants goods moving. Sell ${n} units at trade terminals.`, unit: 'units', creditsPer: 3, xpPer: 2, actionType: 'open_market', actionLabel: 'Open Trade Terminal' },
 ];
 
 export interface SideMission {
