@@ -1,7 +1,18 @@
 // Declarative Shipbuilding & Building-Block DSL ("AetherScript")
 // Players can edit text blocks in the Kernel drawer to customize structural accents on AETHER-01.
 
-export type BlockKind = 'hull_fin' | 'cargo_pod' | 'beacon' | 'solar_vane' | 'shield_coil' | 'sensor_dish';
+export type BlockKind =
+  | 'hull_fin'
+  | 'cargo_pod'
+  | 'beacon'
+  | 'solar_vane'
+  | 'shield_coil'
+  | 'sensor_dish'
+  // Parts unlocked by upgrade tiers (roadmap item 11).
+  | 'reactor'
+  | 'fuel_tank'
+  | 'mining_rig'
+  | 'thruster';
 
 export interface ShipBlockNode {
   kind: BlockKind;
@@ -14,6 +25,7 @@ export interface ShipBlockNode {
 
 export const DEFAULT_SHIP_BLUEPRINT = `# AIM Cosmos Ship Building-Block DSL
 # Syntax: <part> <x> <y> <z> <scale> <#hexcolor>
+# Each part has mass, power and a job. See the Ship DSL tab for what each one does.
 hull_fin -2.2 0.3 -1.2 1.0 #334155
 hull_fin 2.2 0.3 -1.2 1.0 #334155
 cargo_pod -1.5 -0.35 0.6 0.9 #d97706
@@ -32,6 +44,10 @@ const ALLOWED_KINDS = new Set<BlockKind>([
   'solar_vane',
   'shield_coil',
   'sensor_dish',
+  'reactor',
+  'fuel_tank',
+  'mining_rig',
+  'thruster',
 ]);
 
 export function parseShipBlueprint(source: string): { blocks: ShipBlockNode[]; errors: string[] } {

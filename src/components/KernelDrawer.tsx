@@ -2,20 +2,36 @@ import { useState } from 'react';
 import { X, Play } from 'lucide-react';
 import { KERNEL_WAT_SOURCE, benchmarkWasmKernel, type WasmKernelStatus } from '../game/wasmKernel';
 import { DEFAULT_SHIP_BLUEPRINT, parseShipBlueprint } from '../game/shipDsl';
+import { PART_SPECS, blueprintEffect, partUnlocked, unlockLabel } from '../game/shipParts';
+import type { UpgradeId } from '../game/types';
 
 interface KernelDrawerProps {
   blueprint: string;
+  upgrades: Record<UpgradeId, number>;
   onApplyBlueprint: (next: string) => void;
   onClose: () => void;
 }
 
-export function KernelDrawer({ blueprint, onApplyBlueprint, onClose }: KernelDrawerProps) {
+export function KernelDrawer({ blueprint, upgrades, onApplyBlueprint, onClose }: KernelDrawerProps) {
   const [tab, setTab] = useState<'wasm' | 'dsl' | 'glsl'>('wasm');
   const [draft, setDraft] = useState(blueprint);
   const [bench, setBench] = useState<{ status: WasmKernelStatus; checksum: number }>(() =>
     benchmarkWasmKernel(20000)
   );
   const parsed = parseShipBlueprint(draft);
+  const fx = blueprintEffect(parsed.blocks, upgrades);
+  const t = fx.totals;
+  const signed = (n: number, unit = '') => `${n > 0 ? '+' : ''}${n}${unit}`;
+  const statRows: Array<[string, string]> = [
+    ['Max hull', signed(fx.delta.maxHull)],
+    ['Cargo', signed(fx.delta.cargoCapacity)],
+    ['Max fuel', signed(fx.delta.maxFuel)],
+    ['Shield', signed(Math.round(fx.delta.shieldRating * 100), '%')],
+    ['Scan XP', signed(Math.round(fx.delta.scanMultiplier * 100), '%')],
+    ['Warp range', signed(fx.delta.warpRange)],
+    ['Mining', signed(Math.round(fx.delta.miningRate * 100), '%')],
+    ['Flight fuel', `x${fx.flightFuelMult.toFixed(2)}`],
+  ];
 
   return (
     <section
@@ -90,7 +106,8 @@ export function KernelDrawer({ blueprint, onApplyBlueprint, onClose }: KernelDra
         {tab === 'dsl' && (
           <>
             <p className="text-xs text-slate-300">
-              Edit declarative building-block lines to reshape the live 3D attachments mounted on AETHER-01.
+              Each part has mass, power and a job, and together they set the ship's stats. Figures below are the change from the stock ship.
+              Heavier ships burn more fuel to launch, land and transfer.
             </p>
             <textarea
               rows={11}
@@ -99,6 +116,58 @@ export function KernelDrawer({ blueprint, onApplyBlueprint, onClose }: KernelDra
               spellCheck={false}
               className="w-full font-mono-num text-[11px] bg-slate-950 border border-slate-700 rounded p-2.5 text-amber-200 focus:outline-none focus:border-amber-400"
             />
+            <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+              <div className="bg-slate-950/80 border border-slate-800 rounded p-2">
+                <div className="text-slate-400">Mass</div>
+                <div className="font-mono-num text-white">{t.mass} t</div>
+              </div>
+              <div className={`bg-slate-950/80 border rounded p-2 ${t.powerShare < 1 ? 'border-rose-700' : 'border-slate-800'}`}>
+                <div className="text-slate-400">Power</div>
+                <div className={`font-mono-num ${t.powerShare < 1 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                  {t.powerDrawn} / {t.powerMade}
+                </div>
+              </div>
+              <div className="bg-slate-950/80 border border-slate-800 rounded p-2">
+                <div className="text-slate-400">Parts</div>
+                <div className="font-mono-num text-white">{parsed.blocks.length} / 24</div>
+              </div>
+            </div>
+            {t.powerShare < 1 && (
+              <div className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-800 rounded p-2">
+                Parts draw more power than the ship makes, so powered parts run at {Math.round(t.powerShare * 100)}%. Add solar vanes or a reactor.
+              </div>
+            )}
+            {t.offline.length > 0 && (
+              <div className="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-800 rounded p-2">
+                Offline until unlocked: {Array.from(new Set(t.offline.map((o) => `${PART_SPECS[o.kind].name} (${o.needs})`))).join(', ')}. They still add mass.
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] bg-slate-950/60 border border-slate-800 rounded p-2">
+              {statRows.map(([label, value]) => (
+                <div key={label} className="flex justify-between">
+                  <span className="text-slate-400">{label}</span>
+                  <span className="font-mono-num text-slate-100">{value}</span>
+                </div>
+              ))}
+            </div>
+            <details className="text-[11px] text-slate-300">
+              <summary className="cursor-pointer text-slate-400">Parts list</summary>
+              <ul className="mt-1 space-y-0.5">
+                {Object.values(PART_SPECS).map((p) => {
+                  const lock = unlockLabel(p.kind);
+                  const open = partUnlocked(p.kind, upgrades);
+                  return (
+                    <li key={p.kind} className="flex justify-between gap-2">
+                      <code className="font-mono-num text-amber-200">{p.kind}</code>
+                      <span className="text-right">
+                        {p.effect}, {p.mass} t, {p.power > 0 ? `+${p.power}` : p.power} power
+                        {lock && <span className={open ? ' text-emerald-300' : ' text-slate-500'}> · {open ? 'unlocked' : `needs ${lock}`}</span>}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
             {parsed.errors.length > 0 && (
               <div className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-800 rounded p-2">
                 {parsed.errors.join(' · ')}
