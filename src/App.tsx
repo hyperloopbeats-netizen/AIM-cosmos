@@ -50,7 +50,18 @@ import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
 import { BELT_COOLDOWN_SEC, BELT_FUEL, SKIM_FUEL, beltFor, getBodiesForSun, prospectBelt, skimYield } from './game/worldTypes';
-import { clearSave, createDefaultSave, loadSave, persistSave } from './game/persistence';
+import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
+import {
+  clearSave,
+  createDefaultSave,
+  exportSave,
+  importSave,
+  loadSaveWithReport,
+  persistSave,
+} from './game/persistence';
+import { SAVE_VERSION } from './game/saveMigrations';
+import { applyOfflineProgress, formatOfflineReport } from './game/offlineSim';
+import { WorldDeltaPersister, createIndexedDbBackend } from './game/worldDeltaDb';
 import {
   GENERATOR_VERSION,
   deriveLocalChunk,
@@ -143,7 +154,19 @@ import type {
 } from './game/types';
 
 export default function App() {
-  const initialSave = useMemo<SaveData>(() => loadSave(), []);
+  // Load once: migrate older saves, then advance rigs and ranch for the time the game was closed.
+  const initialLoad = useMemo(() => {
+    const loaded = loadSaveWithReport();
+    const offline = applyOfflineProgress(loaded.save);
+    return { save: offline.save, notice: loaded.notice, offlineReport: offline.report };
+  }, []);
+  const initialSave: SaveData = initialLoad.save;
+  // World changes are kept in IndexedDB, one record per planet, when the browser allows it.
+  const deltaPersisterRef = useRef<WorldDeltaPersister | null>(null);
+  const deltaHydrationRef = useRef<Promise<void> | null>(null);
+  // Set while an imported save is being written, so nothing overwrites it before the reload.
+  const saveLockedRef = useRef(false);
+  const lastSaveFailureRef = useRef<string | null>(null);
   const canvasMountRef = useRef<HTMLDivElement>(null);
   // Where AETHER-01 actually is: which planet, and whether it is parked on the surface.
   const shipPlanetIdRef = useRef<string | null>(null);
@@ -226,8 +249,8 @@ export default function App() {
   // Build & Locomotion state
   const [buildMode, setBuildMode] = useState(false);
   const [selectedStructureKind, setSelectedStructureKind] = useState<StructureKind>('floor_tile');
-  const [visitedCabin, setVisitedCabin] = useState(false);
-  const [usedFlight, setUsedFlight] = useState(false);
+  const [visitedCabin, setVisitedCabin] = useState(initialSave.visitedCabin === true);
+  const [usedFlight, setUsedFlight] = useState(initialSave.usedFlight === true);
   const [telemetry, setTelemetry] = useState<WorldTelemetry>({
     locomotionMode: 'walk',
     altitude: 0,
@@ -389,8 +412,11 @@ export default function App() {
       daemons.forEach((d) => {
         daemonsEnabled[d.id] = d.enabled;
       });
-      persistSave({
-        version: 1,
+      if (saveLockedRef.current) return;
+      const persister = deltaPersisterRef.current;
+      const deltasExternal = Boolean(persister?.isHydrated);
+      const result = persistSave({
+        version: SAVE_VERSION,
         systemX,
         systemY,
         sunIndex,
@@ -408,6 +434,8 @@ export default function App() {
         floraOverride,
         placedStructures,
         claimedGoals: Array.from(claimedGoals),
+        visitedCabin,
+        usedFlight,
         survival,
         crafted,
         weapon,
@@ -417,15 +445,31 @@ export default function App() {
         baseRecords,
         generatorVersion: GENERATOR_VERSION,
         worldDeltas,
+        worldDeltasExternal: deltasExternal,
         sideMission,
       });
+      if (deltasExternal && persister) void persister.flush(worldDeltas);
+      if (!result.ok) {
+        // Warn once per kind of failure instead of on every autosave.
+        if (!silent || lastSaveFailureRef.current !== result.reason) {
+          showToast(
+            result.reason === 'quota'
+              ? 'Save failed: browser storage is full. Export your save from the pause menu.'
+              : 'Save failed: browser storage is unavailable'
+          );
+        }
+        lastSaveFailureRef.current = result.reason;
+        return;
+      }
+      lastSaveFailureRef.current = null;
       if (!silent) showToast('Progress saved');
     },
     [
       daemons, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats,
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
-      claimedGoals, survival, crafted, weapon, miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, showToast,
+      claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
+      baseRecords, worldDeltas, sideMission, showToast,
     ]
   );
 
@@ -456,6 +500,140 @@ export default function App() {
     }
     saveCurrentStateRef.current(true);
   }, [worldDeltas]);
+
+  // Move world changes into IndexedDB and pull stored ones back in.
+  useEffect(() => {
+    const backend = createIndexedDbBackend();
+    if (!backend) return;
+    const persister = new WorldDeltaPersister(backend);
+    deltaPersisterRef.current = persister;
+    const inline = initialSave.worldDeltas ?? createEmptyDeltaStore(GENERATOR_VERSION);
+    deltaHydrationRef.current = persister
+      .hydrate(inline)
+      .then((merged) => {
+        // Changes recorded while loading are merged on top of what was stored.
+        setWorldDeltas((prev) => {
+          let next = merged;
+          for (const [coord, sector] of Object.entries(prev.sectors)) {
+            const base = next.sectors[coord] ?? {};
+            const out = { ...base };
+            for (const [ck, chunk] of Object.entries(sector)) out[ck] = { ...(base[ck] ?? {}), ...chunk };
+            next = { ...next, sectors: { ...next.sectors, [coord]: out } };
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // IndexedDB refused: keep world changes inside the localStorage save, as before.
+        deltaPersisterRef.current = null;
+      });
+  }, [initialSave]);
+
+  // Stamp a new savedAt right after offline progress is applied, so a quick reload can't count the same time twice.
+  useEffect(() => {
+    if (initialLoad.offlineReport) saveCurrentStateRef.current(true);
+  }, [initialLoad]);
+
+  // Tell the player what happened to their save on load.
+  useEffect(() => {
+    const { notice, offlineReport } = initialLoad;
+    const offlineText = offlineReport ? formatOfflineReport(offlineReport) : null;
+    let msg: string | null = null;
+    if (notice === 'corrupt-backed-up') msg = 'Your save could not be read. A copy was kept and a new expedition started.';
+    else if (notice === 'newer-version-backed-up') msg = 'This save is from a newer version of the game. A copy was kept.';
+    else if (notice === 'migrated') msg = offlineText ? `Save updated to the new format. ${offlineText}` : 'Save updated to the new format';
+    else if (offlineText) msg = offlineText;
+    if (msg) {
+      const id = window.setTimeout(() => showToast(msg), 400);
+      return () => window.clearTimeout(id);
+    }
+  }, [initialLoad, showToast]);
+
+  const handleExportSave = useCallback(() => {
+    const persister = deltaPersisterRef.current;
+    const daemonsEnabled: Record<string, boolean> = {};
+    daemons.forEach((d) => {
+      daemonsEnabled[d.id] = d.enabled;
+    });
+    // Save first so the export matches what is stored, then build the file from current state.
+    saveCurrentState(true);
+    const text = exportSave({
+      version: SAVE_VERSION,
+      systemX,
+      systemY,
+      sunIndex,
+      planetIndex: safePlanetIndex,
+      resources,
+      stats: rawStats,
+      upgrades,
+      unlockedMatrix: Array.from(unlockedMatrix),
+      visitedSystems: Array.from(visitedSystems),
+      scannedPlanets: Array.from(scannedPlanets),
+      daemonsEnabled,
+      shipBlueprint,
+      terrainOverride,
+      atmosphereOverride,
+      floraOverride,
+      placedStructures,
+      claimedGoals: Array.from(claimedGoals),
+      visitedCabin,
+      usedFlight,
+      survival,
+      crafted,
+      weapon,
+      miningOps,
+      tamedAnimals,
+      animalParts,
+      baseRecords,
+      generatorVersion: GENERATOR_VERSION,
+      worldDeltas,
+      worldDeltasExternal: Boolean(persister?.isHydrated),
+      sideMission,
+    });
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aim-cosmos-save-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Save exported');
+  }, [
+    daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
+    unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
+    floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, showToast,
+  ]);
+
+  const handleImportSave = useCallback(
+    async (file: File) => {
+      const result = importSave(await file.text());
+      if (!result.ok) {
+        showToast(
+          result.reason === 'newer-version'
+            ? 'That save is from a newer version of the game'
+            : 'That file is not an AIM Cosmos save'
+        );
+        return;
+      }
+      saveLockedRef.current = true;
+      try {
+        await deltaPersisterRef.current?.reset();
+      } catch {
+        // Stored world changes are replaced on the next save anyway.
+      }
+      const written = persistSave({ ...result.save, worldDeltasExternal: false });
+      if (!written.ok) {
+        saveLockedRef.current = false;
+        showToast('Import failed: browser storage is full');
+        return;
+      }
+      window.location.reload();
+    },
+    [showToast]
+  );
 
   // Refs for stable WebGL callbacks without tearing down Three.js renderer
   const callbacksStateRef = useRef({ stats, upgrades, matrixBonuses, cargoUsed, planet, scannedPlanets, resources, telemetry });
@@ -940,7 +1118,13 @@ export default function App() {
     cosmosAudio.startAmbient();
     cosmosAudio.playClick();
     (document.activeElement as HTMLElement | null)?.blur?.();
-    setPhase('playing');
+    // Wait for stored world changes so mined nodes don't reappear for a moment.
+    const hydration = deltaHydrationRef.current;
+    if (hydration) {
+      void hydration.finally(() => setPhase('playing'));
+    } else {
+      setPhase('playing');
+    }
   }, []);
 
   // One set of warp rules for the Atlas estimate, system jumps and base warps.
@@ -1218,7 +1402,14 @@ export default function App() {
   );
 
   const handleApplyFloraPreset = useCallback(
-    (analysis: FloraAnalysis) => {
+    (raw: FloraAnalysis) => {
+      // Clamp again on the client so a bad answer can never push the generators out of range.
+      const checked = validateFlora(raw, sanitizeFloraContext({ biome: planet.terrain.biome, planetName: planet.name }));
+      if (!checked) {
+        showToast('FLORA preset could not be read');
+        return;
+      }
+      const analysis = checked as unknown as FloraAnalysis;
       cosmosAudio.playCraft();
       setTerrainOverride((prev) => ({ ...(prev ?? planet.terrain), ...analysis.suggestedTerrain }));
       setAtmosphereOverride((prev) => ({ ...(prev ?? planet.atmosphere), ...analysis.suggestedAtmosphere }));
@@ -1290,6 +1481,7 @@ export default function App() {
 
   const handleReset = useCallback(() => {
     clearSave();
+    void deltaPersisterRef.current?.reset();
     const def = createDefaultSave();
     setSystemX(def.systemX);
     setSystemY(def.systemY);
@@ -2071,6 +2263,8 @@ export default function App() {
             setPhase('title');
           }}
           onReset={handleReset}
+          onExportSave={handleExportSave}
+          onImportSave={handleImportSave}
         />
       )}
     </main>

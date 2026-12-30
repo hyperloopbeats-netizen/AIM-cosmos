@@ -53,3 +53,11 @@ test('side missions measure progress from when they were given', () => {
   assert.ok(kinds.size >= 5, 'variety');
   assert.equal(isSideMission({ id: 'x' }), false);
 });
+
+test('a side mission survives a save round trip', async () => {
+  const { normalizeSave, createDefaultSave } = await import('./persistence');
+  const mission = generateSideMission(0, createInitialStats());
+  const loaded = normalizeSave(JSON.parse(JSON.stringify({ ...createDefaultSave(), sideMission: mission })));
+  assert.ok(isSideMission(loaded.sideMission));
+  assert.deepEqual(loaded.sideMission, mission);
+});
