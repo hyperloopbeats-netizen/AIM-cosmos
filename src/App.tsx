@@ -86,6 +86,21 @@ import {
   type CrewState,
 } from './game/crew';
 import { daemonLevel } from './game/daemonOps';
+import { ShipCombatModal } from './components/ShipCombatModal';
+import {
+  beltStrike,
+  cargoTaken,
+  combatRound,
+  hazardLine,
+  radiationPerMinute,
+  rollEncounter,
+  shipCombatStats,
+  standingAfter,
+  stormState,
+  systemHazards,
+  type CombatAction,
+  type ShipEncounter,
+} from './game/spaceHazards';
 import { describeEcology, ecologyFor, levelOf, recordHunt, spawnCounts, type EcologyState } from './game/ecosystems';
 import {
   climateAt,
@@ -1246,6 +1261,76 @@ export default function App() {
   // Everything the loop reads lives in this ref, refreshed on every render, so the
   // interval below is created once per play session instead of being torn down and
   // restarted whenever telemetry (about every 0.14 s) or weather changes.
+  // Space hazards and ship encounters for this system (roadmap item 22).
+  const spaceHaz = useMemo(
+    () => systemHazards({ systemX, systemY, spectralClass: sun.spectralClass, hasBelt: !!beltFor(sun, planets), faction: factionHere }),
+    [systemX, systemY, sun, planets, factionHere]
+  );
+  const [encounter, setEncounter] = useState<ShipEncounter | null>(null);
+  const [hazardText, setHazardText] = useState('');
+  const radiationAccRef = useRef(0);
+  const stormWasActiveRef = useRef(false);
+  const startEncounter = useCallback((enc: ShipEncounter | null) => {
+    if (!enc) return;
+    setEncounter((cur) => cur ?? enc);
+    cosmosAudio.playWarp();
+  }, []);
+  // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
+  const handleCombatAction = useCallback(
+    (action: CombatAction) => {
+      if (!encounter || encounter.over) return;
+      const r = combatRound(encounter, action, {
+        hull: rawStats.hull, maxHull: stats.maxHull, fuel: rawStats.fuel, credits: rawStats.credits,
+        ship: shipCombatStats(upgrades), rolls: [Math.random(), Math.random(), Math.random()],
+      });
+      const enc = r.encounter;
+      const won = enc.over === 'won';
+      setRawStats((s) => ({
+        ...s,
+        hull: Math.max(1, s.hull - r.hullDamage),
+        fuel: Number(Math.max(0, s.fuel - r.fuelUsed).toFixed(1)),
+        credits: s.credits - r.creditsPaid + (won ? enc.bounty : 0),
+      }));
+      if (r.hullDamage > 0) cosmosAudio.playMineTick();
+      if (won) {
+        let free = Math.max(0, stats.cargoCapacity - cargoUsed);
+        const got: Partial<ResourceBag> = {};
+        for (const [k, v] of Object.entries(enc.loot)) {
+          const n = Math.min(free, v ?? 0);
+          if (n > 0) got[k as ResourceId] = n;
+          free -= n;
+        }
+        setResources((res) => {
+          const next = { ...res };
+          for (const [k, v] of Object.entries(got)) next[k as ResourceId] += v ?? 0;
+          return next;
+        });
+        enc.log = [...enc.log, `Salvage: ${Object.entries(got).map(([k, v]) => `${v} ${k}`).join(', ') || 'hold full'}${enc.bounty ? `, ${enc.bounty} credits bounty` : ''}.`];
+      }
+      if (enc.over === 'lost') {
+        const taken = cargoTaken(resources);
+        setResources((res) => {
+          const next = { ...res };
+          for (const [k, v] of Object.entries(taken)) next[k as ResourceId] = Math.max(0, next[k as ResourceId] - (v ?? 0));
+          return next;
+        });
+      }
+      if (enc.over) {
+        const st = standingAfter(enc, factionHere);
+        if (st) {
+          setFactions((f) => ({
+            ...f,
+            standing: { ...f.standing, [st.faction]: Math.max(-100, Math.min(100, Math.round((f.standing[st.faction] + st.delta) * 100) / 100)) },
+          }));
+        }
+        const verb = { won: 'Destroyed', fled: 'Escaped', paid: 'Paid off', lost: 'Lost to', passed: 'Passed inspection by' }[enc.over];
+        setCodex((c) => recordEvent(c, `${verb} ${enc.name} in ${system.name}.`, Date.now()));
+      }
+      setEncounter(enc);
+    },
+    [encounter, rawStats.hull, rawStats.fuel, rawStats.credits, stats.maxHull, stats.cargoCapacity, cargoUsed, upgrades, resources, factionHere, system.name]
+  );
+
   const daemonCtxRef = useRef({
     speedMult: matrixBonuses.daemonSpeedMult,
     hazard: effectiveHazard(planet, threat),
@@ -1274,6 +1359,10 @@ export default function App() {
     logistics,
     colonies,
     poweredDaemons,
+    spaceHaz,
+    encounterOpen: encounter !== null,
+    atmosShield: upgrades.atmosShield,
+    factionStanding: factionHere ? factions.standing[factionHere] : 0,
     crew,
     squadSpeed: crewPerksStable.squadSpeed,
     daemonPosts,
@@ -1307,6 +1396,10 @@ export default function App() {
     logistics,
     colonies,
     poweredDaemons,
+    spaceHaz,
+    encounterOpen: encounter !== null,
+    atmosShield: upgrades.atmosShield,
+    factionStanding: factionHere ? factions.standing[factionHere] : 0,
     crew,
     squadSpeed: crewPerksStable.squadSpeed,
     daemonPosts,
@@ -1343,6 +1436,34 @@ export default function App() {
       if (tickNum % 120 === 5) {
         const starved = new Set(res.daemons.filter((d) => d.lastOutput === 'No power').map((d) => d.squad));
         for (const sq of starved) noteCrew({ kind: 'no_power', detail: `${sq} squad`, squad: sq });
+      }
+      // Space hazards while the ship is in space: radiation, anomaly storms and the odd pirate (roadmap item 22).
+      const inSpace = ctx.viewMode === 'orbit' || ctx.viewMode === 'atlas';
+      const tSec = Date.now() / 1000;
+      const storm = stormState(ctx.spaceHaz, tSec);
+      if (inSpace && !ctx.encounterOpen) {
+        radiationAccRef.current += (radiationPerMinute(ctx.spaceHaz, tSec, ctx.atmosShield) * 0.5) / 60;
+        if (radiationAccRef.current >= 1) {
+          const dmg = Math.floor(radiationAccRef.current);
+          radiationAccRef.current -= dmg;
+          setRawStats((sPrev) => ({ ...sPrev, hull: Math.max(1, sPrev.hull - dmg) }));
+        }
+        if (storm?.active && !stormWasActiveRef.current) {
+          showToast(`Anomaly storm for ${storm.endsIn}s: radiation is much higher, and belt runs and skimming are closed`);
+        }
+        if (tickNum % 360 === 180 && Math.random() < 0.5) {
+          startEncounter(
+            rollEncounter({
+              systemX: ctx.planet.systemX, systemY: ctx.planet.systemY, hazards: ctx.spaceHaz, faction: factionHereRef.current,
+              standing: ctx.factionStanding, roll: Math.random(), roll2: Math.random(), now: Date.now(),
+            })
+          );
+        }
+      }
+      stormWasActiveRef.current = !!storm?.active;
+      if (tickNum % 4 === 2) {
+        const line = inSpace ? hazardLine(ctx.spaceHaz, tSec, ctx.atmosShield) : '';
+        setHazardText((prev) => (prev === line ? prev : line));
       }
       if (tickNum % 40 === 3 && banterDue(ctx.crew, Date.now())) {
         const nowMs = Date.now();
@@ -1543,6 +1664,13 @@ export default function App() {
       shipPlanetIdRef.current = `${tx}:${ty}:${getSunInSystem(tx, ty, tSun).sunIndex}:0`;
       if (launch > 0) setRawStats((s) => ({ ...s, fuel: Math.max(0, Number((s.fuel - launch).toFixed(1))) }));
       const arrivalFaction = territoryOf(tx, ty);
+      // Arriving in a new system can draw pirates, or a patrol from a faction that dislikes you (roadmap item 22).
+      const arrivalHaz = systemHazards({ systemX: tx, systemY: ty, spectralClass: getSunInSystem(tx, ty, tSun).spectralClass, hasBelt: false, faction: arrivalFaction });
+      const arrivalEnc = rollEncounter({
+        systemX: tx, systemY: ty, hazards: arrivalHaz, faction: arrivalFaction,
+        standing: arrivalFaction ? factions.standing[arrivalFaction] : 0, roll: Math.random(), roll2: Math.random(), now: Date.now(),
+      });
+      if (arrivalEnc) window.setTimeout(() => startEncounter(arrivalEnc), 1800);
       setCodex((c) =>
         recordEvent(
           c,
@@ -1573,7 +1701,7 @@ export default function App() {
       });
       showToast(`Warped to (${tx}, ${ty}) · ${describeRoute(route)}`);
     },
-    [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast, planet, upgrades.warpDrive]
+    [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast, planet, upgrades.warpDrive, factions, startEncounter]
   );
 
   const handleLandPlanet = useCallback((idx: number, siteId?: string) => {
@@ -1671,6 +1799,11 @@ export default function App() {
         showToast(`Skimming needs ${SKIM_FUEL} fuel`);
         return;
       }
+      const st = stormState(spaceHaz, Date.now() / 1000);
+      if (st?.active) {
+        showToast(`An anomaly storm is passing. Skimming reopens in ${st.endsIn}s.`);
+        return;
+      }
       const free = Math.max(0, stats.cargoCapacity - cargoUsed);
       if (free <= 0) {
         showToast('Cargo hold is full');
@@ -1689,7 +1822,7 @@ export default function App() {
       setCodex((c) => recordSkim(c, p, Date.now()));
       showToast(`Skimmed ${p.name}: +${gained} helium-3${y.hullDamage > 0 ? `, hull -${y.hullDamage}` : ''}`);
     },
-    [planets, rawStats.fuel, stats.cargoCapacity, cargoUsed, upgrades.atmosShield, showToast]
+    [planets, rawStats.fuel, stats.cargoCapacity, cargoUsed, upgrades.atmosShield, spaceHaz, showToast]
   );
 
   // Asteroid belts: prospect from orbit once a minute.
@@ -1708,6 +1841,11 @@ export default function App() {
       showToast(`Prospecting needs ${BELT_FUEL} fuel`);
       return;
     }
+    const st = stormState(spaceHaz, now / 1000);
+    if (st?.active) {
+      showToast(`An anomaly storm is passing. Belt runs reopen in ${st.endsIn}s.`);
+      return;
+    }
     let free = Math.max(0, stats.cargoCapacity - cargoUsed);
     if (free <= 0) {
       showToast('Cargo hold is full');
@@ -1722,7 +1860,14 @@ export default function App() {
       free -= amt;
     }
     cosmosAudio.playCraft();
-    setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - BELT_FUEL).toFixed(1)), beltRuns: (s.beltRuns ?? 0) + 1 }));
+    const strike = beltStrike(spaceHaz, Math.random(), Math.random());
+    setRawStats((s) => ({
+      ...s,
+      fuel: Number(Math.max(0, s.fuel - BELT_FUEL).toFixed(1)),
+      beltRuns: (s.beltRuns ?? 0) + 1,
+      hull: Math.max(1, s.hull - strike),
+    }));
+    if (strike > 0) window.setTimeout(() => showToast(`A rock clipped the hull during the belt run: hull -${strike}`), 1500);
     setResources((r) => {
       const next = { ...r };
       for (const [k, v] of Object.entries(taken)) next[k as ResourceId] += v ?? 0;
@@ -1730,7 +1875,7 @@ export default function App() {
     });
     setCodex((c) => recordBelt(c, systemKeyOf(sun), belt.label, now));
     showToast(`Prospected ${belt.label}: ${Object.entries(taken).map(([k, v]) => `+${v} ${k}`).join(', ') || 'nothing'}`);
-  }, [belt, rawStats.fuel, stats.cargoCapacity, cargoUsed, sun, showToast]);
+  }, [belt, rawStats.fuel, stats.cargoCapacity, cargoUsed, sun, spaceHaz, showToast]);
 
   /** Fuel label for landing on a planet in this system, for the Atlas. */
   const transferLabelFor = useCallback(
@@ -2170,7 +2315,9 @@ export default function App() {
           survival={survival}
           weather={weather}
           climateLine={
-            climate
+            (viewMode === 'orbit' || viewMode === 'atlas') && hazardText
+              ? hazardText
+              : climate
               ? `${climate.locked ? 'Endless day' : `${localClock(climate)} ${climate.isNight ? 'night' : 'day'}`} · ${climate.season} · ${climate.tempOffsetC >= 0 ? '+' : ''}${climate.tempOffsetC}°C`
               : undefined
           }
@@ -2635,6 +2782,18 @@ export default function App() {
       )}
 
       {phase === 'playing' && activeDrawer === 'crew' && <CrewModal crew={crew} onClose={() => setActiveDrawer(null)} />}
+
+      {phase === 'playing' && encounter && (
+        <ShipCombatModal
+          encounter={encounter}
+          hull={rawStats.hull}
+          maxHull={stats.maxHull}
+          fuel={rawStats.fuel}
+          credits={rawStats.credits}
+          onAction={handleCombatAction}
+          onClose={() => setEncounter((e) => (e?.over ? null : e))}
+        />
+      )}
 
       {phase === 'playing' && activeDrawer === 'colonies' && (
         <ColoniesModal
