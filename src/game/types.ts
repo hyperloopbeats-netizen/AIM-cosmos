@@ -17,7 +17,8 @@ export type ActiveDrawer =
   | 'matrix'
   | 'agents'
   | 'daemons'
-  | 'kernel';
+  | 'kernel'
+  | 'market';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -299,6 +300,8 @@ export interface ShipStats {
   moonLandings?: number;
   gasGiantsSkimmed?: number;
   beltRuns?: number;
+  /** Resource units sold at trade terminals (roadmap item 10). */
+  unitsSold?: number;
 }
 
 export type MatrixDiscipline =
@@ -412,6 +415,8 @@ export interface SaveData {
   worldDeltasExternal?: boolean;
   /** The side mission in progress, with the counter value it started from. */
   sideMission?: import('./missions').SideMission | null;
+  /** Trade pressure left by the player in each system's market (roadmap item 10). */
+  marketState?: import('./market').MarketState;
 }
 
 export interface SurfaceNodeHUD {

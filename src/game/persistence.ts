@@ -1,3 +1,4 @@
+import { sanitizeMarket } from './market';
 import type { ResourceBag, SaveData, ShipStats, UpgradeId } from './types';
 import { DEFAULT_SHIP_BLUEPRINT } from './shipDsl';
 import { createInitialCraftedInventory, createInitialSurvival } from './survival';
@@ -109,6 +110,7 @@ export function createDefaultSave(): SaveData {
     generatorVersion: GENERATOR_VERSION,
     worldDeltas: createEmptyDeltaStore(GENERATOR_VERSION),
     worldDeltasExternal: false,
+    marketState: {},
   };
 }
 
@@ -152,6 +154,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     worldDeltasExternal: parsed.worldDeltasExternal === true,
     // Validated by the mission code on load; anything else is dropped there.
     sideMission: parsed.sideMission && typeof parsed.sideMission === 'object' ? parsed.sideMission : null,
+    marketState: sanitizeMarket(parsed.marketState),
   };
 }
 

@@ -9,7 +9,8 @@ export type GoalActionType =
   | 'open_matrix'
   | 'open_agents'
   | 'enter_build_mode'
-  | 'toggle_flight';
+  | 'toggle_flight'
+  | 'open_market';
 
 export interface MissionGoal {
   id: string;
