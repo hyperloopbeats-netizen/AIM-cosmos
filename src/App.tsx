@@ -56,6 +56,16 @@ import { TradeTerminalModal } from './components/TradeTerminalModal';
 import { LogisticsModal } from './components/LogisticsModal';
 import { FactionsModal } from './components/FactionsModal';
 import {
+  climateAt,
+  forecastWarning,
+  localClock,
+  nightThermalDrain,
+  soundscapeFor,
+  stepClimateWeather,
+  type ClimateNow,
+  type ForecastWeather,
+} from './game/climate';
+import {
   applyStanding,
   attitudeOf,
   createFactionState,
@@ -265,7 +275,11 @@ export default function App() {
   const [crafted, setCrafted] = useState<CraftedInventory>(
     () => initialSave.crafted ?? createInitialCraftedInventory()
   );
-  const [weather, setWeather] = useState<WeatherState>(() => createInitialWeather());
+  const [weather, setWeather] = useState<ForecastWeather>(() => createInitialWeather());
+  // Seconds of play on this planet's clock, for day, night and seasons (roadmap item 17).
+  const climateClockRef = useRef(0);
+  const [climate, setClimate] = useState<ClimateNow | null>(null);
+  const warnedSpellRef = useRef<string | null>(null);
 
   // System 2: AEGIS-COMBAT Weapon & Threat state
   const [weapon, setWeapon] = useState<WeaponState>(
@@ -1081,6 +1095,9 @@ export default function App() {
     tamedAnimalsCount: tamedAnimals.length,
     uplinkBonus: basePower.uplinkBonus,
     galacticNet,
+    climate,
+    spectralClass: sun.spectralClass,
+    atmosphere: activeAtmosphere,
     miningOps,
     baseRecords,
     placedStructures,
@@ -1105,6 +1122,9 @@ export default function App() {
     tamedAnimalsCount: tamedAnimals.length,
     uplinkBonus: basePower.uplinkBonus,
     galacticNet,
+    climate,
+    spectralClass: sun.spectralClass,
+    atmosphere: activeAtmosphere,
     miningOps,
     baseRecords,
     placedStructures,
@@ -1208,8 +1228,12 @@ export default function App() {
           darkmatter: r.darkmatter + (tickNum % 30 === 0 ? 1 : 0),
         }));
       }
-      // Step planet weather cycle every tick
-      setWeather((wPrev) => stepWeather(wPrev, 0.5, ctx.hazard, tickNum + ctx.planet.seed));
+      // Planet clock, then weather from the planet, its star and its season (roadmap item 17).
+      climateClockRef.current += 0.5;
+      const nowClimate = climateAt(ctx.planet, ctx.atmosphere, climateClockRef.current);
+      if (tickNum % 4 === 0) setClimate(nowClimate);
+      const roll = (((tickNum * 0.6180339887 + (ctx.planet.seed % 9973) * 0.000137) % 1) + 1) % 1;
+      setWeather((wPrev) => stepClimateWeather(wPrev, 0.5, ctx.planet, ctx.spectralClass, nowClimate, ctx.hazard, roll));
       // Step full 10-vital Survival + Base Shelter Protection + AEGIS daemon bonuses
       const aegisBonus = prevDaemons.filter((d) => d.squad === 'Aegis' && d.enabled).length;
       const { viewMode: vm, telemetry: tel, shelterReport: shelter, weather: wx } = ctx;
@@ -1220,7 +1244,8 @@ export default function App() {
           shelterPct: shelter.protectionPct,
           hasOxygenUnit: shelter.hasOxygenUnit,
           hasMedPod: shelter.hasMedPod,
-          weather: wx,
+          // Nights drain the suit's heat faster where the air is thin.
+          weather: { ...wx, thermalPenalty: wx.thermalPenalty + nightThermalDrain(nowClimate, ctx.atmosphere) },
           // Threat tier adds to the world's own hazard (danger grows with distance).
           hazardLevel: ctx.hazard,
           shieldRating: ctx.stats.shieldRating,
@@ -1675,6 +1700,34 @@ export default function App() {
     showToast(`Sold ${units} units of cargo for ${res.credits} cr`);
   }, [marketCtx, marketState, resources, marketTerms, factionHere, creditFactionSale, showToast]);
 
+  // Lights follow the planet's day, and the ambient sound follows its air and weather.
+  useEffect(() => {
+    if (viewMode === 'surface' && climate) engineRef.current?.setDaylight(climate.daylight);
+    else engineRef.current?.setDaylight(1);
+  }, [viewMode, climate?.daylight]);
+  useEffect(() => {
+    cosmosAudio.setSoundscape(soundscapeFor(activeAtmosphere, planet.biome, weather.kind, climate?.isNight ?? false));
+  }, [activeAtmosphere, planet.biome, weather.kind, climate?.isNight]);
+  // Warn once per spell when a storm is forecast.
+  useEffect(() => {
+    if (viewMode !== 'surface') return;
+    const warning = forecastWarning(weather);
+    // Outside the warning window, clear the mark so the next spell gets its own warning.
+    if (!warning) {
+      warnedSpellRef.current = null;
+      return;
+    }
+    const spell = `${weather.kind}:${weather.next}`;
+    if (warnedSpellRef.current !== spell) {
+      warnedSpellRef.current = spell;
+      showToast(warning);
+    }
+  }, [weather, viewMode, showToast]);
+  useEffect(() => {
+    climateClockRef.current = 0;
+    setClimate(null);
+  }, [planet.id]);
+
   const handleGoalAction = useCallback(
     (action: GoalActionType) => {
       cosmosAudio.playClick();
@@ -1892,6 +1945,12 @@ export default function App() {
           targetCreature={targetCreature}
           survival={survival}
           weather={weather}
+          climateLine={
+            climate
+              ? `${climate.locked ? 'Endless day' : `${localClock(climate)} ${climate.isNight ? 'night' : 'day'}`} · ${climate.season} · ${climate.tempOffsetC >= 0 ? '+' : ''}${climate.tempOffsetC}°C`
+              : undefined
+          }
+          forecast={forecastWarning(weather) ?? undefined}
           shelter={shelterReport}
           isRenewablePlanet={renewableTraits.isRenewable}
           weaponAttackLevel={weaponStats.attackLevel}

@@ -27,8 +27,6 @@ export function computePlanetAcousticProfile(
       ? 1.18
       : biome === 'crystalline'
       ? 1.24
-      : biome === 'cavern' as BiomeType
-      ? 1.32
       : biome === 'volcanic'
       ? 1.12
       : biome === 'obsidian'

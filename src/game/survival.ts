@@ -296,6 +296,11 @@ export function rollNextWeather(hazardLevel: number, tickSeed: number): WeatherS
       ? ['dust_storm', 'solar_flare', 'acid_rain', 'cryo_blizzard', 'calm']
       : ['calm', 'calm', 'dust_storm', 'spore_bloom', 'acid_rain', 'solar_flare'];
   const kind = pool[Math.abs(Math.floor(tickSeed)) % pool.length];
+  return rollWeatherOfKind(kind, tickSeed);
+}
+
+/** A spell of one kind of weather, lasting 38 to 72 seconds. */
+export function rollWeatherOfKind(kind: WeatherKind, tickSeed: number): WeatherState {
   const duration = 38 + (Math.abs(Math.floor(tickSeed * 7)) % 35);
   switch (kind) {
     case 'dust_storm':
