@@ -305,6 +305,7 @@ export class CosmosWorldEngine {
   private keyLight: THREE.DirectionalLight;
   /** 0 in full night, 1 in full day, from the planet's climate (roadmap item 17). */
   private daylight = 1;
+  private creatureCounts = { small: 10, medium: 6, large: 2 };
   private rimLight: THREE.DirectionalLight;
   private sunPointLight: THREE.PointLight;
 
@@ -1032,8 +1033,11 @@ export class CosmosWorldEngine {
     selectedStructureKind: StructureKind;
     dslBlocks: ShipBlockNode[];
     worldDeltas?: WorldDeltaStore;
+    /** Wild creatures of each size to spawn, from the planet's ecology (roadmap item 18). */
+    creatureCounts?: { small: number; medium: number; large: number };
   }): void {
     this.worldDeltas = params.worldDeltas;
+    if (params.creatureCounts) this.creatureCounts = params.creatureCounts;
     this.currentBodies = params.planets;
     const sunChanged = !this.currentSun || this.currentSun.seed !== params.sun.seed;
     const prevMode = this.viewMode;
@@ -1995,7 +1999,15 @@ export class CosmosWorldEngine {
     // Danger grows with distance: the planet's threat tier scales the wildlife.
     const threat = threatProfile(planet, this.currentSun?.spectralClass ?? 'G');
     const wildSpecs = applyThreatToCreatures(
-      generatePlanetCreatures(terrain.seed, terrain.biome, planet.primaryResource, planet.secondaryResource, 10, 6, 2),
+      generatePlanetCreatures(
+        terrain.seed,
+        terrain.biome,
+        planet.primaryResource,
+        planet.secondaryResource,
+        this.creatureCounts.small,
+        this.creatureCounts.medium,
+        this.creatureCounts.large
+      ),
       threat
     );
     const broodSpecs = generateParentBabySwarms(
