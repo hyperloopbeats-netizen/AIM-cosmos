@@ -36,6 +36,7 @@ import { UPGRADE_SPECS, applyShipStats, canAffordUpgrade, sumCargo } from './gam
 import { canAffordStructure, getStructureBlueprint, structureCargoBonus } from './game/gameplay';
 import { evaluateGoals, getNextActiveGoal, type GoalActionType, type MissionGoal } from './game/goals';
 import { parseShipBlueprint } from './game/shipDsl';
+import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import { clearSave, createDefaultSave, loadSave, persistSave } from './game/persistence';
 import {
   GENERATOR_VERSION,
@@ -997,7 +998,14 @@ export default function App() {
   );
 
   const handleApplyFloraPreset = useCallback(
-    (analysis: FloraAnalysis) => {
+    (raw: FloraAnalysis) => {
+      // Clamp again on the client so a bad answer can never push the generators out of range.
+      const checked = validateFlora(raw, sanitizeFloraContext({ biome: planet.terrain.biome, planetName: planet.name }));
+      if (!checked) {
+        showToast('FLORA preset could not be read');
+        return;
+      }
+      const analysis = checked as unknown as FloraAnalysis;
       cosmosAudio.playCraft();
       setTerrainOverride((prev) => ({ ...(prev ?? planet.terrain), ...analysis.suggestedTerrain }));
       setAtmosphereOverride((prev) => ({ ...(prev ?? planet.atmosphere), ...analysis.suggestedAtmosphere }));
