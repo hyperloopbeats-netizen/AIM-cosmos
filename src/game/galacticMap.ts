@@ -158,7 +158,9 @@ export function buildPlanetMapPins(
 // Computes cross-system galactic network edges & passive multipliers from all constructed galactic structures.
 export function computeGalacticNetwork(
   allStructures: PlacedStructure[],
-  baseRecords: GalacticBaseRecord[]
+  baseRecords: GalacticBaseRecord[],
+  /** Gate tier from matrix keystones: each tier adds 5% to gate and nexus discounts. */
+  gateTier = 0
 ): {
   edges: GalacticLinkEdge[];
   warpGateCount: number;
@@ -181,15 +183,16 @@ export function computeGalacticNetwork(
     else if (s.kind === 'colony_nexus') nexusCount++;
   }
 
+  const tierBonus = Math.max(0, Math.floor(gateTier)) * 0.05;
   const edges: GalacticLinkEdge[] = [];
   for (let i = 0; i < baseRecords.length; i++) {
     for (let j = i + 1; j < baseRecords.length; j++) {
       const a = baseRecords[i];
       const b = baseRecords[j];
       if (a.hasColonyNexus || b.hasColonyNexus) {
-        edges.push({ fromId: a.id, toId: b.id, kind: 'nexus', fuelDiscount: 0.78 });
+        edges.push({ fromId: a.id, toId: b.id, kind: 'nexus', fuelDiscount: Math.min(0.85, 0.78 + tierBonus) });
       } else if (a.hasWarpGate && b.hasWarpGate) {
-        edges.push({ fromId: a.id, toId: b.id, kind: 'warp_gate', fuelDiscount: 0.65 });
+        edges.push({ fromId: a.id, toId: b.id, kind: 'warp_gate', fuelDiscount: Math.min(0.85, 0.65 + tierBonus) });
       } else if (a.hasSubspaceRelay || b.hasSubspaceRelay) {
         edges.push({ fromId: a.id, toId: b.id, kind: 'subspace', fuelDiscount: 0.25 });
       }
@@ -197,7 +200,7 @@ export function computeGalacticNetwork(
   }
 
   const subspaceBonus = 1 + relayCount * 0.45 + nexusCount * 0.6;
-  const warpFuelDiscount = Math.min(0.85, nexusCount * 0.35 + warpGateCount * 0.25);
+  const warpFuelDiscount = Math.min(0.85, nexusCount * 0.35 + warpGateCount * 0.25 + (warpGateCount + nexusCount > 0 ? tierBonus : 0));
   const harvesterRatePerSec = harvesterCount * 0.14 + nexusCount * 0.08;
 
   return {

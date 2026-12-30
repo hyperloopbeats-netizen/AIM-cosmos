@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { keystoneAt } from '../game/keystones';
 import {
   MATRIX_DISCIPLINES,
   MATRIX_SIZE,
@@ -75,6 +76,12 @@ export function MatrixModal({
 
         if (muted) ctx.globalAlpha = 0.2;
         ctx.fillRect(x, y, Math.max(1, cellPx - (cellPx > 4 ? 1 : 0)), Math.max(1, cellPx - (cellPx > 4 ? 1 : 0)));
+        if (keystoneAt(r, c) && cellPx >= 4) {
+          // Keystones get a ring so they stand out from the flat-bonus nodes.
+          ctx.strokeStyle = '#e879f9';
+          ctx.lineWidth = Math.max(1, cellPx / 6);
+          ctx.strokeRect(x + 0.5, y + 0.5, cellPx - 2, cellPx - 2);
+        }
         ctx.globalAlpha = 1;
       }
     }
@@ -205,6 +212,11 @@ export function MatrixModal({
               <h3 className="font-display text-lg font-semibold text-white mt-0.5">{cell.name}</h3>
             </div>
 
+            {cell.keystoneLabel && (
+              <div className="text-xs text-fuchsia-300 font-medium border-t hud-divider pt-3">
+                Keystone: {cell.keystoneLabel}
+              </div>
+            )}
             <div className="text-xs text-sky-300 font-medium border-t hud-divider pt-3">
               Bonus: {cell.bonusLabel}
             </div>
@@ -217,7 +229,15 @@ export function MatrixModal({
             </div>
 
             <div className="text-xs space-y-1.5 border-t hud-divider pt-3">
-              <div className="text-slate-400">Resource Cost</div>
+              <div className="text-slate-400">Cost</div>
+              {cell.xpCost > 0 && (
+                <div className="flex justify-between font-mono-num">
+                  <span className="text-slate-300">Research XP</span>
+                  <span className={(stats.researchXp ?? 0) >= cell.xpCost ? 'text-emerald-400' : 'text-rose-400'}>
+                    {Math.floor(stats.researchXp ?? 0)} / {cell.xpCost}
+                  </span>
+                </div>
+              )}
               {Object.entries(cell.cost).map(([resId, amt]) => {
                 const have = resources[resId as ResourceId] ?? 0;
                 const ok = have >= (amt ?? 0);

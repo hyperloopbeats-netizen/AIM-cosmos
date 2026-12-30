@@ -8,6 +8,8 @@ import {
 } from '../game/galacticMap';
 
 interface BaseMapModalProps {
+  /** Gate tier from matrix keystones. */
+  gateTier?: number;
   system: StarSystemInfo;
   planet: PlanetInfo;
   planetStructures: PlacedStructure[];
@@ -23,6 +25,7 @@ interface BaseMapModalProps {
 }
 
 export function BaseMapModal({
+  gateTier = 0,
   system,
   planet,
   planetStructures,
@@ -38,7 +41,7 @@ export function BaseMapModal({
   const [tab, setTab] = useState<'planet' | 'galaxy'>('planet');
   const pins = buildPlanetMapPins(planetStructures, playerDir, [0, 1, 0]);
   const basePins = pins.filter((p) => p.kind !== 'player');
-  const net = computeGalacticNetwork(allStructures, baseRecords);
+  const net = computeGalacticNetwork(allStructures, baseRecords, gateTier);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-black/70">

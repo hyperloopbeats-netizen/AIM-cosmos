@@ -53,6 +53,7 @@ import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, terrainForSite } from './game/landingSites';
 import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
 import { TradeTerminalModal } from './components/TradeTerminalModal';
+import { GATED_STRUCTURES, fireModeAllowed, keystoneAt, keystoneFor, recipeAllowed, structureAllowed, unlockedContent } from './game/keystones';
 import { CodexModal } from './components/CodexModal';
 import {
   createCodex,
@@ -382,9 +383,21 @@ export default function App() {
     [telemetry.buildAimDir, telemetry.playerDir, planetStructures, resources, basePower.online]
   );
   const renewableTraits = useMemo(() => getPlanetRenewableTraits(planet), [planet]);
+  // Keystone nodes in the matrix open advanced content; what you already use stays open (roadmap item 13).
+  const content = useMemo(
+    () =>
+      unlockedContent(unlockedMatrix, {
+        structures: placedStructures.map((p) => p.kind),
+        fireMode: weapon.mode,
+        recipes: (Object.keys(crafted) as CraftedItemId[]).filter((k) => (crafted[k] ?? 0) > 0),
+      }),
+    [unlockedMatrix, placedStructures, weapon.mode, crafted]
+  );
+  const contentRef = useRef(content);
+  contentRef.current = content;
   const galacticNet = useMemo(
-    () => computeGalacticNetwork(placedStructures, baseRecords),
-    [placedStructures, baseRecords]
+    () => computeGalacticNetwork(placedStructures, baseRecords, content.gateTier),
+    [placedStructures, baseRecords, content.gateTier]
   );
   const ranchBonuses = useMemo(() => computeRanchBonuses(tamedAnimals), [tamedAnimals]);
   const hasCustomTerrain = Boolean(terrainOverride?.sculptGrid?.some((v) => Math.abs(v) > 0.1));
@@ -717,6 +730,11 @@ export default function App() {
   const handlePlaceStructure = useCallback(
     (kind: StructureKind, x: number, y: number, z: number, rotationY: number, elevation = 0) => {
       const cur = callbacksStateRef.current;
+      if (!structureAllowed(kind, contentRef.current)) {
+        const ks = keystoneFor({ kind: 'structure', structure: kind });
+        showToast(`Research ${ks?.name ?? 'its keystone'} in the matrix to build this`);
+        return;
+      }
       if (!canAffordStructure(kind, cur.resources)) {
         showToast('Insufficient resources to build');
         return;
@@ -1429,6 +1447,7 @@ export default function App() {
       if (getCellStatus(row, col, unlockedMatrix, stats, resources) !== 'available') return;
       const cell = getMatrixCell(row, col);
       cosmosAudio.playCraft();
+      if (cell.xpCost > 0) setRawStats((s) => ({ ...s, researchXp: Math.max(0, s.researchXp - cell.xpCost) }));
       setResources((prev) => {
         const next = { ...prev };
         Object.entries(cell.cost).forEach(([k, v]) => {
@@ -1440,7 +1459,8 @@ export default function App() {
       if (cell.bonusType === 'credits') {
         setRawStats((s) => ({ ...s, credits: s.credits + cell.bonusValue }));
       }
-      showToast(`Unlocked ${cell.name}`);
+      const ks = keystoneAt(row, col);
+      showToast(ks ? `Keystone ${cell.name}: ${ks.label}` : `Unlocked ${cell.name}`);
     },
     [unlockedMatrix, stats, resources, showToast]
   );
@@ -1763,6 +1783,7 @@ export default function App() {
           prompt={telemetry.prompt}
           buildMode={buildMode}
           selectedStructureKind={selectedStructureKind}
+          lockedStructures={Array.from(GATED_STRUCTURES).filter((k) => !structureAllowed(k, content))}
           buildValid={telemetry.buildValid}
           buildReason={telemetry.buildReason}
           buildSnapped={telemetry.buildSnapped}
@@ -1920,6 +1941,11 @@ export default function App() {
             showToast('Rested & recovered inside shelter');
           }}
           onCraft={(recipe: CraftingRecipe) => {
+            if (!recipeAllowed(recipe.id, content)) {
+              const ks = keystoneFor({ kind: 'recipe', recipe: recipe.id });
+              showToast(`Research ${ks?.name ?? 'its keystone'} in the matrix to craft ${recipe.name}`);
+              return;
+            }
             if (!canCraftRecipe(recipe, resources, crafted)) return;
             cosmosAudio.playCraft();
             setResources((prev) => {
@@ -1963,7 +1989,15 @@ export default function App() {
           survival={survival}
           resources={resources}
           creaturesDefeated={rawStats.creaturesDefeated ?? 0}
-          onChangeWeaponMode={(mode: WeaponFireMode) => setWeapon((prev) => ({ ...prev, mode }))}
+          lockedModes={(['pulse', 'scatter', 'lance', 'rail'] as const).filter((m) => !fireModeAllowed(m, content))}
+          onChangeWeaponMode={(mode: WeaponFireMode) => {
+            if (!fireModeAllowed(mode, content)) {
+              const ks = keystoneFor({ kind: 'fireMode', mode });
+              showToast(`Research ${ks?.name ?? 'its keystone'} in the matrix to use this fire mode`);
+              return;
+            }
+            setWeapon((prev) => ({ ...prev, mode }));
+          }}
           onUpgradeWeaponTier={() => {
             if (weapon.tier >= WEAPON_TIERS.length) return;
             const nextTier = WEAPON_TIERS[weapon.tier];
@@ -2215,6 +2249,7 @@ export default function App() {
 
       {phase === 'playing' && activeDrawer === 'baseMap' && (
         <BaseMapModal
+          gateTier={content.gateTier}
           system={system}
           planet={planet}
           planetStructures={planetStructures}
