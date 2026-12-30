@@ -254,6 +254,10 @@ export interface PlanetInfo {
   radiationLevel?: number;
   planetSeed?: number;
   generatorVersion?: string;
+  /** Equilibrium temperature from the orbital recipe (same as tempC since generator 3). */
+  orbitalTempC?: number;
+  /** Surface sphere radius in metres, from the world recipe. */
+  surfaceRadiusM?: number;
 }
 
 export type UpgradeId =
@@ -365,6 +369,8 @@ export interface FloraAnalysis {
 
 export interface SaveData {
   version: number;
+  /** When this save was last written (ms since epoch), used for offline progress. */
+  savedAt?: number | null;
   systemX: number;
   systemY: number;
   sunIndex: number;
@@ -382,6 +388,9 @@ export interface SaveData {
   floraOverride?: FloraConfig | null;
   placedStructures?: PlacedStructure[];
   claimedGoals?: string[];
+  /** Tutorial flags that used to reset on every reload. */
+  visitedCabin?: boolean;
+  usedFlight?: boolean;
   survival?: import('./survival').SurvivalState;
   crafted?: import('./survival').CraftedInventory;
   weapon?: import('./combat').WeaponState;
@@ -391,6 +400,8 @@ export interface SaveData {
   baseRecords?: import('./galacticMap').GalacticBaseRecord[];
   generatorVersion?: string;
   worldDeltas?: import('./deltaStore').WorldDeltaStore;
+  /** True when world deltas live in IndexedDB (one record per planet) instead of inside this save. */
+  worldDeltasExternal?: boolean;
 }
 
 export interface SurfaceNodeHUD {

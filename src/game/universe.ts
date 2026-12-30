@@ -1,7 +1,6 @@
 import type {
   BiomeType,
   PlanetInfo,
-  ResourceId,
   SpectralClass,
   StarSystemInfo,
   SunInfo,
@@ -12,6 +11,7 @@ import {
   deriveMacroPixelSeed,
   deriveOrbitalPlanetParams,
 } from './worldHierarchy';
+import { derivePlanetRecipe } from './worldRecipe';
 
 // Deterministic integer hash (splitmix32 variant) supporting arbitrarily large signed coordinates.
 export function hashCoords(x: number, y: number, salt = 0): number {
@@ -113,7 +113,10 @@ export function getStarSystem(cx: number, cy: number): StarSystemInfo {
   const seed = hashCoords(x, y, 4242);
   const rng = createRng(seed);
   const density = cosmicFilamentDensity(x, y);
-  const dominantClass = pickSpectral(rng());
+  rng(); // the old independent class roll, kept so the rolls after it don't shift
+  const macro = deriveMacroPixelSeed(x, y);
+  // The system's class and temperature come from the same macro seed that drives its planets.
+  const dominantClass = macro.spectralClass as SpectralClass;
   const meta = SPECTRAL_META[dominantClass];
 
   // Each 1 pixel star system contains 1 billion to 12 billion suns
@@ -122,8 +125,6 @@ export function getStarSystem(cx: number, cy: number): StarSystemInfo {
   const anomalyLevel = Number((rng() * 0.65 + (density > 0.72 ? 0.35 : 0.05)).toFixed(3));
   const sectorX = Math.floor(x / 100);
   const sectorY = Math.floor(y / 100);
-
-  const macro = deriveMacroPixelSeed(x, y);
 
   return {
     cx: x,
@@ -172,28 +173,6 @@ export function getSunInSystem(cx: number, cy: number, sunIndex: number): SunInf
   };
 }
 
-const BIOME_LIST: BiomeType[] = [
-  'obsidian',
-  'verdant',
-  'cryo',
-  'amber',
-  'pelagic',
-  'volcanic',
-  'crystalline',
-  'fungal',
-];
-
-const BIOME_RESOURCES: Record<BiomeType, [ResourceId, ResourceId]> = {
-  obsidian: ['ferrite', 'darkmatter'],
-  verdant: ['biopolymer', 'silicate'],
-  cryo: ['helium3', 'xenocrystal'],
-  amber: ['silicate', 'ferrite'],
-  pelagic: ['helium3', 'biopolymer'],
-  volcanic: ['ferrite', 'aetherium'],
-  crystalline: ['xenocrystal', 'voidshard'],
-  fungal: ['biopolymer', 'aetherium'],
-};
-
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
 export function getPlanetsForSun(cx: number, cy: number, sunIndex: number): PlanetInfo[] {
@@ -213,39 +192,31 @@ export function getPlanetsForSun(cx: number, cy: number, sunIndex: number): Plan
       macro.metallicity,
     );
 
-    // Inner planets hotter, outer planets colder
-    const distFactor = (i + 1) / sun.planetCount;
-    let biome: BiomeType;
-    if (distFactor < 0.22) {
-      biome = rng() < 0.65 ? 'volcanic' : 'amber';
-    } else if (distFactor > 0.78) {
-      biome = rng() < 0.6 ? 'cryo' : 'obsidian';
-    } else if (distFactor > 0.35 && distFactor < 0.68) {
-      const midBiomes: BiomeType[] = ['verdant', 'pelagic', 'fungal', 'crystalline', 'amber'];
-      biome = midBiomes[Math.floor(rng() * midBiomes.length)];
-    } else {
-      biome = BIOME_LIST[Math.floor(rng() * BIOME_LIST.length)];
-    }
+    // One recipe: biome, temperature, gravity, size and resources all come from the orbital parameters.
+    const recipe = derivePlanetRecipe(orbital, macro.metallicity);
+    const biome: BiomeType = recipe.biome;
 
     const orbitDistance = 12 + i * 8.5 + rng() * 2.5;
-    const radius = 0.85 + rng() * 1.95;
+    rng(); // keep later rolls (eccentricity, rings, moons) where they were
+    const radius = recipe.orbitRadius;
     const orbitSpeed = 0.32 / Math.sqrt(orbitDistance / 10);
     const eccentricity = Number((rng() * 0.08).toFixed(3));
     const inclination = Number(((rng() - 0.5) * 0.14).toFixed(3));
     const initialAngle = rng() * Math.PI * 2;
-    const tempBase = (sun.temperatureK / 5778) * 180 * (1 - distFactor * 1.15);
-    const tempC = Math.round(tempBase + (rng() - 0.5) * 50);
-    const gravityG = orbital.gravityG;
+    rng(); // formerly the temperature jitter
+    const tempC = recipe.tempC;
+    const gravityG = recipe.gravityG;
     const hasRings = rng() > 0.68 || (biome === 'crystalline' && rng() > 0.35);
     const ringColors = ['#d6c7a9', '#8cc2e3', '#c4b5fd', '#eab308', '#94a3b8'];
     const ringColorHex = ringColors[Math.floor(rng() * ringColors.length)];
     const moonCount = Math.floor(rng() * 4);
-    const [primaryResource, secondaryResource] = BIOME_RESOURCES[biome];
+    const { primaryResource, secondaryResource } = recipe;
 
     const terrain = createDefaultTerrain(pSeed, biome);
     terrain.seaLevel = Math.max(-0.4, Math.min(0.14, orbital.waterTableLevel));
     const atmosphere = createDefaultAtmosphere(pSeed ^ 0x9e3779b9, biome, tempC);
     atmosphere.density = Math.min(1, Math.max(0.1, orbital.atmosphereDensity * 0.5));
+    atmosphere.hazardLevel = recipe.hazardLevel;
     const flora = createDefaultFlora(pSeed ^ 0x85ebca6b, biome);
 
     planets.push({
@@ -279,6 +250,8 @@ export function getPlanetsForSun(cx: number, cy: number, sunIndex: number): Plan
       scaleMultiplier: orbital.scaleMultiplier,
       radiationLevel: orbital.radiationLevel,
       planetSeed: orbital.planetSeed,
+      orbitalTempC: orbital.orbitalTempC,
+      surfaceRadiusM: recipe.surfaceRadiusM,
       generatorVersion: GENERATOR_VERSION,
     });
   }

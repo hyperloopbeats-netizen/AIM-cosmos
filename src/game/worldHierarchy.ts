@@ -1,4 +1,4 @@
-export const GENERATOR_VERSION = '2.0.0';
+export const GENERATOR_VERSION = '3.0.0';
 
 export type SpectralClassCode = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M';
 
