@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 interface PauseModalProps {
   systemName: string;
   unlockedCount: number;
@@ -5,6 +6,8 @@ interface PauseModalProps {
   onResume: () => void;
   onReset: () => void;
   onTitle: () => void;
+  onExportSave: () => void;
+  onImportSave: (file: File) => void;
 }
 
 export function PauseModal({
@@ -14,7 +17,10 @@ export function PauseModal({
   onResume,
   onReset,
   onTitle,
+  onExportSave,
+  onImportSave,
 }: PauseModalProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
   return (
     <div
       role="dialog"
@@ -53,6 +59,35 @@ export function PauseModal({
           >
             Return to Title
           </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onExportSave}
+              className="py-2 text-xs font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+              Export Save
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="py-2 text-xs font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+              Import Save
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              aria-label="Import save file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                if (window.confirm('Importing replaces your current progress. Continue?')) onImportSave(file);
+              }}
+            />
+          </div>
           <button
             type="button"
             onClick={onReset}
