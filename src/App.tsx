@@ -39,6 +39,8 @@ import { parseShipBlueprint } from './game/shipDsl';
 import { currentBase, describeRoute, planRoute, type WarpRoute } from './game/warpNetwork';
 import { landingCheck } from './game/landingRules';
 import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
+import { descentProfile, landingFuel } from './game/flightModel';
+import { landingSitesFor, terrainForSite } from './game/landingSites';
 import { sanitizeFloraContext, validateFlora } from './server/aiGateway';
 import {
   clearSave,
@@ -1161,7 +1163,7 @@ export default function App() {
     [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast, planet, upgrades.warpDrive]
   );
 
-  const handleLandPlanet = useCallback((idx: number) => {
+  const handleLandPlanet = useCallback((idx: number, siteId?: string) => {
     const target = planets[idx];
     if (target && !baseRecords.some((b) => b.planetId === target.id)) {
       const check = landingCheck(target, upgrades.atmosShield);
@@ -1172,14 +1174,16 @@ export default function App() {
     }
     cosmosAudio.playClick();
     setPlanetIndex(idx);
-    setTerrainOverride(null);
+    // A chosen landing site sets the landscape around the pad; the home pad keeps the planet as generated.
+    const site = target && siteId ? landingSitesFor(target, { hasStructures: placedStructures.some((s) => s.planetId === target.id) }).find((s) => s.id === siteId) : undefined;
+    setTerrainOverride(target && site && site.dir ? terrainForSite(target.terrain, site) : null);
     setAtmosphereOverride(null);
     setFloraOverride(null);
     setBuildMode(false);
     setViewMode('surface');
     setActiveDrawer(null);
     setRawStats((s) => ({ ...s, planetsLanded: s.planetsLanded + 1 }));
-  }, [planets, upgrades.atmosShield, baseRecords, showToast]);
+  }, [planets, upgrades.atmosShield, baseRecords, placedStructures, showToast]);
 
   // Flight rules on every view change (orbital mechanics v2):
   //  - taking off from a surface burns launch fuel, more on heavy worlds
@@ -1216,18 +1220,24 @@ export default function App() {
         return;
       }
     }
-    if (shipPlanet.id !== planet.id) {
-      const quote = quoteTransfer(shipPlanet, planet, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive);
-      if (rawStats.fuel < quote.fuel) {
-        setViewMode('orbit');
-        showToast(`Transfer to ${planet.name} needs ${quote.fuel} fuel`);
-        return;
-      }
-      setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - quote.fuel).toFixed(1)) }));
-      showToast(
-        `Transfer to ${planet.name}: ${quote.fuel} fuel${quote.inWindow ? ' (in window)' : ` (window in ${quote.secondsToWindow}s)`}`
-      );
+    // Descent from orbit (flight model), plus a Hohmann transfer if the ship was at another planet.
+    const descent = descentProfile(planet, upgrades.warpDrive);
+    const quote =
+      shipPlanet.id !== planet.id
+        ? quoteTransfer(shipPlanet, planet, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive)
+        : null;
+    const total = Number((descent.fuel + (quote?.fuel ?? 0)).toFixed(1));
+    if (rawStats.fuel < total) {
+      setViewMode('orbit');
+      showToast(`Landing on ${planet.name} needs ${total} fuel`);
+      return;
     }
+    setRawStats((s) => ({ ...s, fuel: Number(Math.max(0, s.fuel - total).toFixed(1)) }));
+    showToast(
+      quote
+        ? `Transfer and landing on ${planet.name}: ${total} fuel${quote.inWindow ? ' (in window)' : ` (window in ${quote.secondsToWindow}s)`}`
+        : `Descent to ${planet.name}: ${descent.fuel} fuel, ${descent.peakG} G peak${descent.heating >= 0.3 ? `, hull heating ${Math.round(descent.heating * 100)}%` : ''}`
+    );
     shipPlanetIdRef.current = planet.id;
     shipOnSurfaceRef.current = true;
     // Only view and planet changes should run this; fuel and upgrades are read as they are now.
@@ -1240,7 +1250,8 @@ export default function App() {
       const from = planets.find((p) => p.id === shipPlanetIdRef.current);
       if (!target || !from || from.id === target.id) return null;
       const q = quoteTransfer(from, target, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive);
-      return q.inWindow ? `${q.fuel} fuel, window` : `${q.fuel} fuel`;
+      const fuel = Number((q.fuel + landingFuel(target, upgrades.warpDrive)).toFixed(1));
+      return q.inWindow ? `${fuel} fuel, window` : `${fuel} fuel`;
     },
     [planets, sun.massSolar, upgrades.warpDrive]
   );
@@ -1476,6 +1487,10 @@ export default function App() {
           onJumpToSystem={handleJumpToSystem}
           planRouteTo={(x, y) => planWarpRoute(x, y)}
           transferLabelFor={transferLabelFor}
+          landingSitesFor={(idx) => {
+            const p = planets[idx];
+            return p ? landingSitesFor(p, { hasStructures: placedStructures.some((s) => s.planetId === p.id) }) : [];
+          }}
           onSelectSun={(idx) => {
             cosmosAudio.playClick();
             setSunIndex(idx);

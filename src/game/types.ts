@@ -192,6 +192,8 @@ export interface TerrainConfig {
   biome: BiomeType;
   heightScale: number; // 4..26
   sculptGrid?: number[]; // Optional 32x32 height offset grid (-14..+14m)
+  /** Chosen landing site (unit direction). The landscape around the pad is sampled from here. */
+  siteDir?: [number, number, number];
 }
 
 export interface AtmosphereConfig {
