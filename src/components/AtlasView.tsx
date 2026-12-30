@@ -9,6 +9,7 @@ import { GENERATOR_VERSION } from '../game/worldHierarchy';
 import { countSectorDeltas, type WorldDeltaStore } from '../game/deltaStore';
 import type { PlanetInfo, StarSystemInfo, SunInfo } from '../game/types';
 import type { WarpRoute } from '../game/warpNetwork';
+import type { LandingSite } from '../game/landingSites';
 
 interface AtlasViewProps {
   systemX: number;
@@ -24,10 +25,12 @@ interface AtlasViewProps {
   planRouteTo: (x: number, y: number) => WarpRoute | null;
   /** Transfer fuel to land on a planet in this system, or null for the ship's own planet. */
   transferLabelFor?: (planetIdx: number) => string | null;
+  /** Places to set down on a planet; the first is always the home pad. */
+  landingSitesFor?: (planetIdx: number) => LandingSite[];
   onSelectSun: (sunIdx: number) => void;
   onSelectPlanet: (pIdx: number) => void;
   onEnterOrbit: () => void;
-  onLandPlanet: (pIdx: number) => void;
+  onLandPlanet: (pIdx: number, siteId?: string) => void;
   worldDeltas?: WorldDeltaStore;
 }
 
@@ -43,6 +46,7 @@ export function AtlasView({
   onJumpToSystem,
   planRouteTo,
   transferLabelFor,
+  landingSitesFor,
   onSelectSun,
   onSelectPlanet,
   onEnterOrbit,
@@ -56,6 +60,7 @@ export function AtlasView({
   const [hovered, setHovered] = useState<StarSystemInfo | null>(null);
   const [selected, setSelected] = useState<StarSystemInfo>(() => getStarSystem(systemX, systemY));
   const [sunInput, setSunInput] = useState(String(sunIndex));
+  const [sitesOpenFor, setSitesOpenFor] = useState<number | null>(null);
   const dragRef = useRef<{ active: boolean; x: number; y: number; cx: number; cy: number; moved: boolean }>({
     active: false,
     x: 0,
@@ -353,8 +358,8 @@ export function AtlasView({
             </div>
             <div className="space-y-1.5">
               {planets.map((p, idx) => (
+                <div key={p.id}>
                 <div
-                  key={p.id}
                   className={`flex items-center justify-between gap-2 p-2 rounded border text-xs ${
                     idx === planetIndex
                       ? 'bg-amber-500/12 border-amber-500/50 text-white'
@@ -382,6 +387,42 @@ export function AtlasView({
                   >
                     {transferLabelFor?.(idx) ? `Land · ${transferLabelFor(idx)}` : 'Land'}
                   </button>
+                  {landingSitesFor && (
+                    <button
+                      type="button"
+                      onClick={() => setSitesOpenFor(sitesOpenFor === idx ? null : idx)}
+                      aria-expanded={sitesOpenFor === idx}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-medium cursor-pointer shrink-0"
+                    >
+                      Sites
+                    </button>
+                  )}
+                </div>
+                {landingSitesFor && sitesOpenFor === idx && (
+                  <div className="ml-2 mt-1 space-y-1" aria-label={`Landing sites on ${p.name}`}>
+                    {landingSitesFor(idx).map((site) => (
+                      <div key={site.id} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800 text-[11px]">
+                        <span className="text-slate-300">
+                          {site.label}
+                          {site.dir ? ` · ${site.elevationM} m · ${site.slopeDeg}° slopes` : ' · your pad as generated'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSitesOpenFor(null);
+                            onLandPlanet(idx, site.id);
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-[#f59e0b] hover:text-[#05080f] cursor-pointer"
+                        >
+                          Land here
+                        </button>
+                      </div>
+                    ))}
+                    {landingSitesFor(idx).length === 1 && (
+                      <div className="text-[10px] text-slate-500 px-2">Your base is here, so you always land at your pad.</div>
+                    )}
+                  </div>
+                )}
                 </div>
               ))}
             </div>

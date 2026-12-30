@@ -556,11 +556,51 @@ function sampleSphereCraters(dx: number, dy: number, dz: number, cfg: TerrainCon
   return delta;
 }
 
+/**
+ * Rotation that carries the north pole (0, 1, 0) onto `site`, applied to `n`.
+ * Used for landing sites: the ship's pad stays at the pole, and the landscape
+ * that surrounds it comes from the chosen site.
+ */
+export function rotatePoleToSite(
+  nx: number,
+  ny: number,
+  nz: number,
+  site: [number, number, number],
+): [number, number, number] {
+  const sl = Math.hypot(site[0], site[1], site[2]) || 1;
+  const tx = site[0] / sl;
+  const ty = site[1] / sl;
+  const tz = site[2] / sl;
+  // Axis = up × target, angle = acos(up · target) (Rodrigues' formula).
+  let ax = tz;
+  let az = -tx;
+  const sinA = Math.hypot(ax, az);
+  const cosA = ty;
+  if (sinA < 1e-9) return cosA > 0 ? [nx, ny, nz] : [nx, -ny, -nz];
+  ax /= sinA;
+  az /= sinA;
+  // k = (ax, 0, az); v' = v cos + (k × v) sin + k (k·v)(1 − cos)
+  const kx = ax;
+  const kz = az;
+  const crossX = -kz * ny; // k × v with ky = 0
+  const crossY = kz * nx - kx * nz;
+  const crossZ = kx * ny;
+  const dot = kx * nx + kz * nz;
+  return [
+    nx * cosA + crossX * sinA + kx * dot * (1 - cosA),
+    ny * cosA + crossY * sinA,
+    nz * cosA + crossZ * sinA + kz * dot * (1 - cosA),
+  ];
+}
+
 export function samplePlanetoidHeight(dx: number, dy: number, dz: number, cfg: TerrainConfig): number {
   const len = Math.hypot(dx, dy, dz) || 1;
-  const nx = dx / len;
-  const ny = dy / len;
-  const nz = dz / len;
+  // The pad (flat plateau under the ship) and sculpt grid stay at the pole; the landscape
+  // itself is sampled from the chosen landing site.
+  const polarNy = dy / len;
+  const [nx, ny, nz] = cfg.siteDir
+    ? rotatePoleToSite(dx / len, dy / len, dz / len, cfg.siteDir)
+    : [dx / len, dy / len, dz / len];
 
   const s = cfg.seed | 0;
   // Macro continental + massive mountain & deep lake basin frequencies across the 20x world
@@ -585,15 +625,15 @@ export function samplePlanetoidHeight(dx: number, dy: number, dz: number, cfg: T
 
   // Smooth wide Sanctuary Plateau around North Pole (0..50m completely flat for AETHER-01 & building,
   // rolling smoothly from 50..200m into towering +220m mountains and deep -125m lakes!)
-  const polarAng = Math.acos(Math.max(-1, Math.min(1, ny)));
+  const polarAng = Math.acos(Math.max(-1, Math.min(1, polarNy)));
   const padMask = Math.min(1, Math.max(0, (polarAng - 0.045) / 0.14));
   const smoothPad = padMask * padMask * (3 - 2 * padMask);
 
   // Blend Terrain Designer sculptGrid onto the north-polar build basin
   let sculptOffset = 0;
   if (cfg.sculptGrid && polarAng < 0.18) {
-    const sx = nx * TERRAIN_HALF_SPAN * 9.0;
-    const sz = nz * TERRAIN_HALF_SPAN * 9.0;
+    const sx = (dx / len) * TERRAIN_HALF_SPAN * 9.0;
+    const sz = (dz / len) * TERRAIN_HALF_SPAN * 9.0;
     sculptOffset = sampleSculptOffset(sx, sz, cfg.sculptGrid) * 1.4 * smoothPad;
   }
 
