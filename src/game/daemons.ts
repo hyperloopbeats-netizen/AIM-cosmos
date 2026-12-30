@@ -1,4 +1,5 @@
 import type { DaemonSquad, DaemonState, PlanetInfo, ResourceBag, ShipStats } from './types';
+import { daemonLevel, levelMult, levelUnits } from './daemonOps';
 
 interface DaemonBlueprint {
   id: string;
@@ -61,13 +62,13 @@ export const DAEMON_BLUEPRINTS: DaemonBlueprint[] = [
   { id: 'd35', name: 'CHRONOS-35 Bounty', squad: 'Aegis', role: 'Reconciles combat telemetry & credits', intervalSec: 14.0, powerDraw: 0.8 },
 ];
 
-export function createInitialDaemons(savedEnabled?: Record<string, boolean>): DaemonState[] {
+export function createInitialDaemons(savedEnabled?: Record<string, boolean>, savedRuns?: Record<string, number>): DaemonState[] {
   return DAEMON_BLUEPRINTS.map((bp, index) => ({
     ...bp,
     index: index + 1,
     enabled: savedEnabled?.[bp.id] ?? true,
     progress: (index * 0.13) % 0.85,
-    runs: 0,
+    runs: savedRuns?.[bp.id] ?? 0,
     lastOutput: 'Standby',
   }));
 }
@@ -80,6 +81,10 @@ export interface DaemonTickContext {
   stats: ShipStats;
   totalCargo: number;
   unlockedCount: number;
+  /** Ship daemons the power budget runs. Leave out to run every enabled daemon. */
+  powered?: Set<string>;
+  /** Daemons posted at a colony or rig: they keep working and levelling there, with no ship output. */
+  posted?: Record<string, unknown>;
 }
 
 export interface DaemonTickResult {
@@ -121,7 +126,11 @@ export function stepDaemons(daemons: DaemonState[], ctx: DaemonTickContext): Dae
   };
 
   const next = daemons.map((d) => {
-    if (!d.enabled) return d;
+    const away = !!ctx.posted?.[d.id];
+    if (!d.enabled && !away) return d;
+    if (!away && ctx.powered && !ctx.powered.has(d.id)) {
+      return d.lastOutput === 'No power' ? d : { ...d, lastOutput: 'No power' };
+    }
     const effInterval = Math.max(2.5, d.intervalSec / (1 + ctx.speedMult));
     let progress = d.progress + ctx.dt / effInterval;
     if (progress < 1) {
@@ -131,145 +140,164 @@ export function stepDaemons(daemons: DaemonState[], ctx: DaemonTickContext): Dae
     progress -= Math.floor(progress);
     let lastOutput = d.lastOutput;
     const runs = d.runs + 1;
+    if (away) return { ...d, progress, runs, lastOutput: 'Working on site' };
+    // Levels come from lifetime runs and scale what each run gives (roadmap item 20).
+    const level = daemonLevel(d.runs);
+    const m = levelMult(level);
+    const units = levelUnits(level);
+    const r1 = (n: number) => Math.round(n * m * 10) / 10;
+    // XP and credits stay whole numbers.
+    const ri = (n: number) => Math.max(1, Math.round(n * m));
 
     switch (d.id) {
       case 'd01': {
-        const amt = addRes(ctx.planet.primaryResource, 1);
+        const amt = addRes(ctx.planet.primaryResource, units);
         lastOutput = amt > 0 ? `+${amt} ${ctx.planet.primaryResource}` : 'Hold full';
         break;
       }
       case 'd02': {
-        const amt = addRes('silicate', 1);
+        const amt = addRes('silicate', units);
         lastOutput = amt > 0 ? `+${amt} silicate` : 'Hold full';
         break;
       }
       case 'd03': {
-        const amt = addRes('helium3', 1);
+        const amt = addRes('helium3', units);
         lastOutput = amt > 0 ? `+${amt} helium3` : 'Hold full';
         break;
       }
       case 'd04': {
-        const amt = addRes('ferrite', 1);
+        const amt = addRes('ferrite', units);
         lastOutput = amt > 0 ? `+${amt} ferrite` : 'Hold full';
         break;
       }
       case 'd05': {
-        const amt = addRes(ctx.planet.secondaryResource, 1);
+        const amt = addRes(ctx.planet.secondaryResource, units);
         lastOutput = amt > 0 ? `+${amt} ${ctx.planet.secondaryResource}` : 'Hold full';
         break;
       }
       case 'd06':
-        xpDelta += 1;
-        lastOutput = 'Orbit locked';
+        xpDelta += ri(1);
+        lastOutput = `Orbit locked (+${ri(1)} XP)`;
         break;
-      case 'd07':
-        lastOutput = `g=${ctx.planet.gravityG.toFixed(2)}`;
+      case 'd07': {
+        const f = r1(0.1 * Math.min(2, Math.max(0.5, ctx.planet.gravityG)));
+        fuelDelta += f;
+        lastOutput = `g=${ctx.planet.gravityG.toFixed(2)} · +${f} fuel`;
         break;
+      }
       case 'd08':
         // Trace recovery only: fuel comes mainly from fuel cells and refuelling now.
-        fuelDelta += 0.3;
-        lastOutput = '+0.3 fuel';
+        fuelDelta += r1(0.3);
+        lastOutput = `+${r1(0.3)} fuel`;
         break;
       case 'd09':
-        lastOutput = 'Helm steady';
+        lastOutput = `Flight fuel −${Math.round(5 * m)}%`;
         break;
       case 'd10':
-        fuelDelta += 0.2;
-        lastOutput = 'Cap charged (+0.2 fuel)';
+        fuelDelta += r1(0.2);
+        lastOutput = `Cap charged (+${r1(0.2)} fuel)`;
         break;
       case 'd11':
-        xpDelta += 1;
+        xpDelta += ri(1);
         lastOutput = `Elev ×${ctx.planet.terrain.heightScale}`;
         break;
       case 'd12':
-        lastOutput = `Wind ${(ctx.planet.atmosphere.windSpeed * 100).toFixed(0)}%`;
+        xpDelta += ri(1);
+        lastOutput = `Wind ${(ctx.planet.atmosphere.windSpeed * 100).toFixed(0)}% (+${ri(1)} XP)`;
         break;
       case 'd13':
-        xpDelta += 1;
+        xpDelta += ri(1);
         lastOutput = `Aurora ${(ctx.planet.atmosphere.auroraIntensity * 100).toFixed(0)}%`;
         break;
       case 'd14':
-        xpDelta += 1;
+        xpDelta += ri(1);
         lastOutput = `Flora ${ctx.planet.flora.style}`;
         break;
       case 'd15':
-        xpDelta += 2;
-        lastOutput = '+2 XP';
+        xpDelta += ri(2);
+        lastOutput = `+${ri(2)} XP`;
         break;
       case 'd16':
-        lastOutput = '21.4°C nominal';
+        lastOutput = `Night chill −${Math.round(Math.min(60, 30 * m))}%`;
         break;
       case 'd17':
-        lastOutput = 'O₂ 99.2%';
+        oxygenDelta += r1(2);
+        lastOutput = `+${r1(2)} O₂`;
         break;
       case 'd18':
-        hullDelta += 1;
-        lastOutput = ctx.stats.hull < ctx.stats.maxHull ? '+1 hull' : 'Hull intact';
+        hullDelta += r1(1);
+        lastOutput = ctx.stats.hull < ctx.stats.maxHull ? `+${r1(1)} hull` : 'Hull intact';
         break;
       case 'd19': {
-        const amt = addRes('biopolymer', 1);
+        const amt = addRes('biopolymer', units);
         lastOutput = amt > 0 ? `+${amt} biopolymer` : 'Hold full';
         break;
       }
       case 'd20':
-        lastOutput = 'Cells balanced';
+        shieldDelta += r1(2);
+        lastOutput = `Cells balanced (+${r1(2)} shield)`;
         break;
       case 'd21':
-        lastOutput = `${ctx.unlockedCount}/10000`;
+        xpDelta += ri(1);
+        lastOutput = `${ctx.unlockedCount}/10000 (+${ri(1)} XP)`;
         break;
       case 'd22':
-        lastOutput = 'Gates verified';
+        xpDelta += ri(1);
+        lastOutput = `Gates verified (+${ri(1)} XP)`;
         break;
       case 'd23':
-        xpDelta += 2;
-        lastOutput = '+2 XP';
+        xpDelta += ri(2);
+        lastOutput = `+${ri(2)} XP`;
         break;
       case 'd24':
-        lastOutput = 'DSL ok';
+        creditsDelta += ri(2);
+        lastOutput = `Modules sold (+${ri(2)} cr)`;
         break;
       case 'd25':
-        creditsDelta += 5;
-        lastOutput = '+5 cr';
+        creditsDelta += ri(5);
+        lastOutput = `+${ri(5)} cr`;
         break;
       case 'd26':
-        lastOutput = 'WASM ok';
+        hullDelta += r1(0.5);
+        lastOutput = `Kernel ok (+${r1(0.5)} hull)`;
         break;
       case 'd27':
         shouldCheckpoint = true;
         lastOutput = 'Saved';
         break;
       case 'd28':
-        lastOutput = 'GLSL warm';
+        xpDelta += ri(1);
+        lastOutput = `GLSL warm (+${ri(1)} XP)`;
         break;
       case 'd29':
-        lastOutput = `${ctx.totalCargo}/${ctx.stats.cargoCapacity}`;
+        lastOutput = `${ctx.totalCargo}/${ctx.stats.cargoCapacity} (+${4 * level} hold)`;
         break;
       case 'd30':
-        creditsDelta += 2;
+        creditsDelta += ri(2);
         lastOutput = `Sys #${ctx.stats.systemsVisited}`;
         break;
       case 'd31':
-        oxygenDelta += 3;
-        healthDelta += 2;
-        lastOutput = '+3 O₂ · +2 HP';
+        oxygenDelta += r1(3);
+        healthDelta += r1(2);
+        lastOutput = `+${r1(3)} O₂ · +${r1(2)} HP`;
         break;
       case 'd32':
-        shieldDelta += 5;
-        lastOutput = '+5 shield';
+        shieldDelta += r1(5);
+        lastOutput = `+${r1(5)} shield`;
         break;
       case 'd33': {
-        ammoDelta += 3;
-        const amt = addRes(ctx.planet.primaryResource, 1);
-        lastOutput = amt > 0 ? `+3 ammo · +1 ${ctx.planet.primaryResource}` : '+3 ammo';
+        ammoDelta += Math.round(3 * m);
+        const amt = addRes(ctx.planet.primaryResource, units);
+        lastOutput = amt > 0 ? `+${Math.round(3 * m)} ammo · +${amt} ${ctx.planet.primaryResource}` : `+${Math.round(3 * m)} ammo`;
         break;
       }
       case 'd34':
-        xpDelta += 2;
+        xpDelta += ri(2);
         lastOutput = 'Fauna tracked';
         break;
       case 'd35':
-        creditsDelta += 6;
-        lastOutput = '+6 bounty cr';
+        creditsDelta += ri(6);
+        lastOutput = `+${ri(6)} bounty cr`;
         break;
     }
 

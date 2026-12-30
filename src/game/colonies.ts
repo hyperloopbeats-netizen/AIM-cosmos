@@ -9,6 +9,7 @@
  * staff refineries that turn raw ore in base storage into crafted goods, and
  * from 20 colonists a colony can take a specialty.
  */
+import type { ColonyBoost } from './daemonOps';
 import type { CraftedItemId } from './survival';
 import type { GalacticBaseRecord } from './galacticMap';
 import type { LogisticsState, StoredBag } from './logistics';
@@ -74,13 +75,14 @@ export function colonyNeeds(
   c: Pick<Colony, 'population' | 'specialty'>,
   base: Pick<GalacticBaseRecord, 'planetId'>,
   structures: PlacedStructure[],
-  storedFood: number
+  storedFood: number,
+  boost?: Pick<ColonyBoost, 'food' | 'oxygen'>
 ): ColonyNeeds {
   const here = structures.filter((s) => s.planetId === base.planetId);
   const housing = 10 + count(here, base.planetId, 'hab_dome') * 12 + count(here, base.planetId, 'colony_nexus') * 8;
   const farmBoost = c.specialty === 'farming' ? 1.5 : 1;
-  const foodPerHour = count(here, base.planetId, 'bio_planter') * 4 * farmBoost + Math.max(0, storedFood);
-  const o2 = 4 + count(here, base.planetId, 'o2_scrubber') * 12 + count(here, base.planetId, 'hab_dome') * 6;
+  const foodPerHour = count(here, base.planetId, 'bio_planter') * 4 * farmBoost * (1 + (boost?.food ?? 0)) + Math.max(0, storedFood);
+  const o2 = (4 + count(here, base.planetId, 'o2_scrubber') * 12 + count(here, base.planetId, 'hab_dome') * 6) * (1 + (boost?.oxygen ?? 0));
   const grid = computeBasePower(here);
   const pop = Math.max(1, c.population);
   return {
@@ -122,7 +124,9 @@ export function stepColonies(
   logistics: LogisticsState,
   bases: GalacticBaseRecord[],
   structures: PlacedStructure[],
-  now: number
+  now: number,
+  /** Help from daemons posted at each colony, by base id (roadmap item 20). */
+  boosts: Record<string, ColonyBoost> = {}
 ): ColonyStepResult {
   let storage = logistics.storage;
   const out: ColonyState = {};
@@ -138,10 +142,11 @@ export function stepColonies(
       continue;
     }
     const c: Colony = { ...prev, output: { ...prev.output }, progress: { ...prev.progress }, t: now };
+    const boost = boosts[base.id];
     let bag: StoredBag = { ...(storage[base.id] ?? {}) };
 
     // Eat: planters first, then stored biopolymer.
-    const needs0 = colonyNeeds(c, base, structures, 0);
+    const needs0 = colonyNeeds(c, base, structures, 0, boost);
     const eatTotal = (c.population * FOOD_PER_COLONIST_HOUR * dtMin) / 60;
     const fromPlanters = Math.min(eatTotal, (needs0.food * c.population * FOOD_PER_COLONIST_HOUR * dtMin) / 60);
     const fromStore = Math.min(bag.biopolymer ?? 0, eatTotal - fromPlanters);
@@ -150,7 +155,7 @@ export function stepColonies(
       if ((bag.biopolymer ?? 0) <= 0.001) delete bag.biopolymer;
     }
     const fed = eatTotal > 0 ? (fromPlanters + fromStore) / eatTotal : 1;
-    const needs = colonyNeeds(c, base, structures, 0);
+    const needs = colonyNeeds(c, base, structures, 0, boost);
     const met = Math.min(1, fed, needs.oxygen, needs.power);
 
     // Morale and population.
@@ -169,7 +174,7 @@ export function stepColonies(
     if (after < before) events.push(`${base.name}: colonists are leaving, needs not met`);
 
     // Refine with half the colonists, shared evenly between the recipes the stock can supply.
-    const workers = Math.floor(c.population * 0.5) * c.morale * (c.specialty === 'refining' ? 1.6 : 1);
+    const workers = Math.floor(c.population * 0.5) * c.morale * (c.specialty === 'refining' ? 1.6 : 1) * (1 + (boost?.refining ?? 0));
     const stocked = REFINERIES.filter((r) => take(bag, r.inputs) !== null);
     const share = stocked.length ? (workers * dtMin) / stocked.length : 0;
     const pending = new Map(stocked.map((r) => [r, (c.progress[r.makes] ?? 0) + share]));
@@ -197,6 +202,10 @@ export function stepColonies(
     if (c.population >= SPECIALTY_POPULATION) {
       if (c.specialty === 'research') researchXp += c.population * 0.15 * c.morale * dtMin;
       if (c.specialty === 'trade') credits += c.population * 0.25 * c.morale * dtMin;
+    }
+    if (boost) {
+      researchXp += (boost.researchPerHour * dtMin) / 60;
+      credits += (boost.creditsPerHour * dtMin) / 60;
     }
 
     storage = { ...storage, [base.id]: bag };

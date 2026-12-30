@@ -164,12 +164,14 @@ export function getMiningOpUpgradeCost(op: OffPlanetMiningOp): Partial<ResourceB
 export function stepOffPlanetMiningOps(
   ops: OffPlanetMiningOp[],
   dt: number,
-  uplinkBonus = 1
+  uplinkBonus = 1,
+  /** Extra output for one rig, such as daemons posted there. */
+  opMult: (op: OffPlanetMiningOp) => number = () => 1
 ): { ops: OffPlanetMiningOp[]; fuelBurn: number } {
   let fuelBurn = 0;
   const next = ops.map((op) => {
     if (!op.active || op.buffer >= op.maxBuffer) return op;
-    const rate = getMiningOpRatePerSec(op, uplinkBonus);
+    const rate = getMiningOpRatePerSec(op, uplinkBonus) * opMult(op);
     const gain = Math.min(op.maxBuffer - op.buffer, rate * dt);
     if (op.powerMode === 'overclock') fuelBurn += 0.04 * dt;
     return {
