@@ -98,6 +98,7 @@ import { pickMood } from './game/music';
 import { PAD_HELP, heldChanges, readPad, type PadHold } from './game/gamepad';
 import { CockpitPanel } from './components/CockpitPanel';
 import { cockpitAlarms, cockpitGauges, shouldSound, type CockpitInput } from './game/cockpit';
+import { navLine, planetNav, systemNav, type NavTarget } from './game/navigation';
 import {
   SWEEP_FUEL,
   createOrbitalScans,
@@ -1636,6 +1637,28 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [phase]);
 
+  // Navigation help (extra item I7): a target, its distance and cost, and whether to wait for the window.
+  const [navTarget, setNavTarget] = useState<NavTarget | null>(null);
+  const navTargetKey = navTarget ? (navTarget.kind === 'planet' ? `planet:${navTarget.planetId}` : `system:${navTarget.systemX}:${navTarget.systemY}`) : null;
+  useEffect(() => {
+    // Arriving clears the target.
+    if (navTarget?.kind === 'system' && navTarget.systemX === systemX && navTarget.systemY === systemY) setNavTarget(null);
+    if (navTarget?.kind === 'planet' && viewMode === 'surface' && planet.id === navTarget.planetId) setNavTarget(null);
+    if (navTarget?.kind === 'planet' && !planets.some((p) => p.id === navTarget.planetId)) setNavTarget(null);
+  }, [navTarget, systemX, systemY, viewMode, planet.id, planets]);
+  // Called while rendering the cockpit, after the warp planner exists.
+  const navTextFor = () => {
+    if (!navTarget) return null;
+    if (navTarget.kind === 'planet') {
+      const to = planets.find((p) => p.id === navTarget.planetId);
+      const from = planets.find((p) => p.id === shipPlanetIdRef.current) ?? planet;
+      if (!to) return null;
+      const n = planetNav(from, to, sun.massSolar, engineRef.current?.getElapsed() ?? 0, upgrades.warpDrive, descentProfile(to, upgrades.warpDrive).fuel, flightFuelMultRef.current);
+      return navLine(navTarget, n, null);
+    }
+    return navLine(navTarget, null, systemNav({ x: systemX, y: systemY }, navTarget, planWarpRoute(navTarget.systemX, navTarget.systemY), rawStats.fuel));
+  };
+
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
     (action: CombatAction) => {
@@ -2648,6 +2671,14 @@ export default function App() {
               : [];
           }}
           canName={(idx) => !!planets[idx] && !!codex.worlds[planets[idx].id]}
+          targetKey={navTargetKey}
+          onTargetPlanet={(idx) => {
+            const p = planets[idx];
+            if (p) setNavTarget(navTargetKey === `planet:${p.id}` ? null : { kind: 'planet', planetId: p.id, name: p.name });
+          }}
+          onTargetSystem={(x, y, sunIdx, name) =>
+            setNavTarget(navTargetKey === `system:${x}:${y}` ? null : { kind: 'system', systemX: x, systemY: y, sunIndex: sunIdx, name })
+          }
           onOrbitalScan={(idx) => {
             setScanIdx(idx);
             setSweep(null);
@@ -3296,6 +3327,8 @@ export default function App() {
           alarms={alarms}
           collapsed={cockpitCollapsed}
           onToggle={() => setCockpitCollapsed((c) => !c)}
+          navLine={navTextFor()}
+          onClearTarget={() => setNavTarget(null)}
         />
       )}
 

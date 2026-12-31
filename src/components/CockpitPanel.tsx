@@ -6,12 +6,15 @@ interface CockpitPanelProps {
   alarms: Alarm[];
   collapsed: boolean;
   onToggle: () => void;
+  /** The navigation target and its advice (extra item I7). */
+  navLine?: string | null;
+  onClearTarget?: () => void;
 }
 
 const BAR = { ok: 'bg-sky-400', warning: 'bg-amber-400', critical: 'bg-rose-500' } as const;
 
 /** The ship's console in space: real gauges, and alarms that flash. */
-export function CockpitPanel({ gauges, alarms, collapsed, onToggle }: CockpitPanelProps) {
+export function CockpitPanel({ gauges, alarms, collapsed, onToggle, navLine, onClearTarget }: CockpitPanelProps) {
   const critical = alarms.some((a) => a.level === 'critical');
   return (
     <section
@@ -33,6 +36,16 @@ export function CockpitPanel({ gauges, alarms, collapsed, onToggle }: CockpitPan
           {collapsed ? <ChevronUp className="w-3.5 h-3.5 text-slate-400" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-400" />}
         </span>
       </button>
+      {navLine && (
+        <div className="flex items-center justify-between gap-2 px-3 pb-1.5 text-cyan-200">
+          <span>{navLine}</span>
+          {onClearTarget && (
+            <button type="button" onClick={onClearTarget} className="text-slate-400 hover:text-white cursor-pointer shrink-0" aria-label="Clear navigation target">
+              Clear
+            </button>
+          )}
+        </div>
+      )}
       {!collapsed && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 px-3 pb-2.5">
           {gauges.map((g) => (
