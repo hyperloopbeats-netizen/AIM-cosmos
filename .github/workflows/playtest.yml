@@ -1,0 +1,37 @@
+# Runs the type check, the unit tests and the browser playtest on every pull request (extra item I10).
+name: Playtest
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  playtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Browser playtest
+        run: npm run playtest
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playtest-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
