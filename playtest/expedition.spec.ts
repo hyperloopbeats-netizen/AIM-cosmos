@@ -55,14 +55,14 @@ test('launch, walk, warp and land', async ({ page }) => {
   expect(moved, 'the player should move when W is held').toBeGreaterThan(1e-4);
 
   // Warp to the next system over and arrive in orbit.
-  const [sx, sy] = home.system.split(':').map(Number);
+  const [sx, sy, sun] = home.system.split(':').map(Number);
   await call(page, 'jump', sx + 1, sy, 0);
   await expect.poll(async () => (await snap(page)).system).toMatch(new RegExp(`^${sx + 1}:${sy}:`));
   await expect.poll(async () => (await snap(page)).engine?.viewMode).toBe('orbit');
   await framesAdvance(page);
 
   // Warp home again and land.
-  await call(page, 'jump', sx, sy, 0);
+  await call(page, 'jump', sx, sy, sun);
   await expect.poll(async () => (await snap(page)).system).toBe(home.system);
   await call(page, 'land', home.planetIndex);
   await expect.poll(async () => (await snap(page)).engine?.viewMode).toBe('surface');
