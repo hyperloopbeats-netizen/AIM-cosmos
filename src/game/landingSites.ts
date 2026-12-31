@@ -8,7 +8,7 @@ import { subSeed, seededUnit } from './worldHierarchy';
  * part of the planet's landscape surrounds that pad.
  */
 
-export type SiteKind = 'home' | 'highland' | 'plains' | 'shore' | 'rugged';
+export type SiteKind = 'home' | 'highland' | 'plains' | 'shore' | 'rugged' | 'anomaly';
 
 export interface LandingSite {
   id: string;
@@ -63,7 +63,26 @@ const KIND_LABEL: Record<SiteKind, string> = {
   plains: 'Open plains',
   shore: 'Shoreline',
   rugged: 'Rugged hills',
+  anomaly: 'Anomaly found from orbit',
 };
+
+/** A landing site at a given direction, with the landscape's height and slope there (extra item E5). */
+export function siteAtDir(
+  planet: Pick<PlanetInfo, 'terrain'>,
+  dir: [number, number, number],
+  id: string,
+  label: string,
+): LandingSite {
+  const { h, slopeDeg } = sampleRaw(dir, planet.terrain);
+  return {
+    id,
+    label,
+    kind: 'anomaly',
+    dir: dir.map((v) => Number(v.toFixed(5))) as [number, number, number],
+    elevationM: Math.round(h),
+    slopeDeg,
+  };
+}
 
 /**
  * The home pad plus up to `count` alternative sites. Sites under water are

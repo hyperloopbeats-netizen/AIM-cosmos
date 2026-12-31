@@ -461,6 +461,8 @@ export interface SaveData {
   stations?: import('./stations').StationsState;
   /** Wrecks and signals already explored (extra item E4). */
   spaceSites?: import('./spaceSites').SpaceSitesState;
+  /** Hidden sites found from orbit and claimed on landing (extra item E5). */
+  orbitalScans?: import('./orbitalScan').OrbitalScanState;
 }
 
 export interface SurfaceNodeHUD {
