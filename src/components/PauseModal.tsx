@@ -11,6 +11,8 @@ interface PauseModalProps {
   /** Music on or off, apart from sound effects (extra item E8). */
   musicOn?: boolean;
   onToggleMusic?: () => void;
+  /** Controller buttons, shown when one is connected (extra item E9). */
+  controllerHelp?: [string, string][];
 }
 
 export function PauseModal({
@@ -24,6 +26,7 @@ export function PauseModal({
   onImportSave,
   musicOn,
   onToggleMusic,
+  controllerHelp,
 }: PauseModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   return (
@@ -48,6 +51,20 @@ export function PauseModal({
             <div className="font-mono-num text-lg font-semibold text-amber-400">{unlockedCount}/10k</div>
           </div>
         </div>
+
+        {controllerHelp && (
+          <div className="bg-slate-950/80 border border-slate-800 rounded p-3 text-[11px]">
+            <div className="text-slate-400 mb-1">Controller</div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+              {controllerHelp.map(([btn, what]) => (
+                <div key={btn} className="contents">
+                  <span className="text-slate-300">{btn}</span>
+                  <span className="text-slate-400">{what}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="space-y-2">
           <button

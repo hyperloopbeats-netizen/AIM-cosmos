@@ -95,6 +95,7 @@ import { SignalsModal } from './components/SignalsModal';
 import { OrbitalScanModal } from './components/OrbitalScanModal';
 import { BOARD_LOOT_MULT, applyWalk, spacewalk, walkRefusal } from './game/spacewalk';
 import { pickMood } from './game/music';
+import { PAD_HELP, heldChanges, readPad, type PadHold } from './game/gamepad';
 import {
   SWEEP_FUEL,
   createOrbitalScans,
@@ -1526,6 +1527,83 @@ export default function App() {
     const id = window.setInterval(update, 2000);
     return () => window.clearInterval(id);
   }, [phase]);
+
+  // Game controllers (extra item E9): polled each frame while playing or paused.
+  const [padConnected, setPadConnected] = useState(false);
+  const padCtxRef = useRef({ phase, viewMode, buildMode });
+  padCtxRef.current = { phase, viewMode, buildMode };
+  useEffect(() => {
+    const onConnect = () => {
+      setPadConnected(true);
+      showToast('Controller connected. The pause menu lists the buttons.');
+    };
+    const onDisconnect = () => {
+      const any = Array.from(navigator.getGamepads?.() ?? []).some((g) => g?.connected);
+      setPadConnected(any);
+      if (!any) showToast('Controller disconnected');
+    };
+    window.addEventListener('gamepadconnected', onConnect);
+    window.addEventListener('gamepaddisconnected', onDisconnect);
+    return () => {
+      window.removeEventListener('gamepadconnected', onConnect);
+      window.removeEventListener('gamepaddisconnected', onDisconnect);
+    };
+  }, [showToast]);
+  useEffect(() => {
+    if (!padConnected || (phase !== 'playing' && phase !== 'paused')) return;
+    let raf = 0;
+    let prevButtons: number[] | null = null;
+    let prevHeld = new Set<PadHold>();
+    let sticksLive = false;
+    const VIEWS: ViewMode[] = ['atlas', 'orbit', 'surface', 'cabin'];
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      const gp = Array.from(navigator.getGamepads?.() ?? []).find((g) => g?.connected);
+      if (!gp) return;
+      const buttons = gp.buttons.map((b) => b.value);
+      const f = readPad({ axes: gp.axes, buttons }, prevButtons);
+      prevButtons = buttons;
+      const ctx = padCtxRef.current;
+      const eng = engineRef.current;
+      if (ctx.phase === 'paused') {
+        if (f.pressed.includes('pause')) setPhase('playing');
+        return;
+      }
+      // Sticks: write while moved, then once more at rest so the touch sticks take over again.
+      const moving = f.move[0] !== 0 || f.move[1] !== 0 || f.look[0] !== 0 || f.look[1] !== 0;
+      if (moving || sticksLive) {
+        eng?.setMoveVector(f.move[0], f.move[1]);
+        eng?.setLookVector(f.look[0], f.look[1]);
+        sticksLive = moving;
+      }
+      const ch = heldChanges(prevHeld, f.held);
+      for (const h of ch.on) eng?.setActionHeld(h, true);
+      for (const h of ch.off) eng?.setActionHeld(h, false);
+      prevHeld = f.held;
+      for (const p of f.pressed) {
+        if (p === 'jump') eng?.jumpOnce();
+        else if (p === 'flight') eng?.toggleFlightMode();
+        else if (p === 'scan') eng?.triggerScanAction();
+        else if (p === 'build' && ctx.viewMode === 'surface') setBuildMode((b) => !b);
+        else if (p === 'place' && ctx.buildMode) eng?.tryPlaceStructure();
+        else if (p === 'pause') setPhase('paused');
+        else if (p === 'atlas') {
+          setBuildMode(false);
+          setViewMode('atlas');
+        } else if (p === 'nextView' || p === 'prevView') {
+          const i = VIEWS.indexOf(ctx.viewMode);
+          const next = VIEWS[(i + (p === 'nextView' ? 1 : VIEWS.length - 1)) % VIEWS.length];
+          if (next !== 'surface') setBuildMode(false);
+          setViewMode(next);
+        }
+      }
+    };
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      for (const h of prevHeld) engineRef.current?.setActionHeld(h, false);
+    };
+  }, [padConnected, phase]);
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
@@ -3493,6 +3571,7 @@ export default function App() {
           }}
           onReset={handleReset}
           musicOn={musicOn}
+          controllerHelp={padConnected ? PAD_HELP : undefined}
           onToggleMusic={() => {
             const next = !musicOn;
             cosmosAudio.setMusicOn(next);
