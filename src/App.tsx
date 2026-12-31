@@ -93,6 +93,7 @@ import { HubModal } from './components/HubModal';
 import { StationModal } from './components/StationModal';
 import { SignalsModal } from './components/SignalsModal';
 import { OrbitalScanModal } from './components/OrbitalScanModal';
+import { BOARD_LOOT_MULT, applyWalk, spacewalk, walkRefusal } from './game/spacewalk';
 import {
   SWEEP_FUEL,
   createOrbitalScans,
@@ -1411,10 +1412,24 @@ export default function App() {
   const systemSites = useMemo(() => sitesInSystem(systemX, systemY), [systemX, systemY]);
   const [lastSite, setLastSite] = useState<{ site: SpaceSite; outcome: SiteOutcome } | null>(null);
   const handleExploreSite = useCallback(
-    (site: SpaceSite) => {
+    (site: SpaceSite, boarded = false) => {
       if (siteState.explored.includes(site.id)) return;
       if (rawStats.fuel < site.fuel) return showToast(`Reaching it needs ${site.fuel} fuel`);
-      const out = exploreSite(site, [Math.random(), Math.random(), Math.random()]);
+      const base = exploreSite(site, [Math.random(), Math.random(), Math.random()]);
+      let out = base;
+      let walkText = '';
+      // Boarding on a spacewalk finds more than the drones, and exposes you (extra item E3).
+      if (boarded && site.kind === 'wreck') {
+        const refusal = walkRefusal(survival, !!stormState(spaceHaz, Date.now() / 1000)?.active);
+        if (refusal) return showToast(refusal);
+        const walk = spacewalk({ kind: 'board', hullMissing: 0, hasPlate: false, starRadiation: spaceHaz.radiation, armorLevel: survival.armorLevel, rolls: [Math.random(), Math.random()] });
+        setSurvival((sv) => applyWalk(sv, walk));
+        walkText = ` ${walk.text}`;
+        const loot: Partial<ResourceBag> = {};
+        for (const [k, v] of Object.entries(base.loot)) loot[k as ResourceId] = Math.round((v ?? 0) * BOARD_LOOT_MULT);
+        // Boarding parties step around the loose debris that hits drones.
+        out = { ...base, loot, hullDamage: 0, xp: Math.round(base.xp * 1.5) };
+      }
       setSiteState((st) => markExplored(st, site.id));
       let free = Math.max(0, stats.cargoCapacity - cargoUsed);
       const got: Partial<ResourceBag> = {};
@@ -1437,7 +1452,7 @@ export default function App() {
       }));
       setCodex((c) => recordEvent(c, out.lore ? `${site.name}: ${out.lore}` : `Explored ${site.name}.`, Date.now()));
       const lootText = Object.entries(got).map(([k, v]) => `+${v} ${k}`).join(', ');
-      setLastSite({ site, outcome: { ...out, text: `${out.text}${lootText ? ` (${lootText})` : ''}${out.credits ? ` +${out.credits} credits.` : ''}` } });
+      setLastSite({ site, outcome: { ...out, text: `${boarded ? 'You board on foot. ' : ''}${out.text}${lootText ? ` (${lootText})` : ''}${out.credits ? ` +${out.credits} credits.` : ''}${walkText}` } });
       if (out.kind === 'ambush') {
         startEncounter(
           rollEncounter({ systemX, systemY, hazards: { ...spaceHaz, pirateRisk: 1 }, faction: null, standing: 0, roll: 0, roll2: Math.random(), now: Date.now() })
@@ -1445,8 +1460,21 @@ export default function App() {
       }
       cosmosAudio.playPickup();
     },
-    [siteState, rawStats.fuel, stats.cargoCapacity, cargoUsed, showToast, startEncounter, systemX, systemY, spaceHaz]
+    [siteState, rawStats.fuel, stats.cargoCapacity, cargoUsed, showToast, startEncounter, systemX, systemY, spaceHaz, survival]
   );
+  const handleRepairWalk = useCallback(() => {
+    const refusal = walkRefusal(survival, !!stormState(spaceHaz, Date.now() / 1000)?.active);
+    if (refusal) return showToast(refusal);
+    const walk = spacewalk({
+      kind: 'repair', hullMissing: Math.max(0, stats.maxHull - rawStats.hull), hasPlate: (crafted.alloy_plate ?? 0) > 0,
+      starRadiation: spaceHaz.radiation, armorLevel: survival.armorLevel, rolls: [Math.random(), Math.random()],
+    });
+    setSurvival((sv) => applyWalk(sv, walk));
+    setRawStats((st) => ({ ...st, hull: Math.min(stats.maxHull, st.hull + walk.hullRepair) }));
+    if (walk.usedPlate) setCrafted((c) => ({ ...c, alloy_plate: Math.max(0, (c.alloy_plate ?? 0) - 1) }));
+    cosmosAudio.playAirlock();
+    showToast(walk.text);
+  }, [survival, spaceHaz, stats.maxHull, rawStats.hull, crafted, showToast]);
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
@@ -3043,6 +3071,10 @@ export default function App() {
           fuel={rawStats.fuel}
           last={lastSite && systemSites.some((x) => x.id === lastSite.site.id) ? lastSite : null}
           onExplore={handleExploreSite}
+          walkRefusal={walkRefusal(survival, !!stormState(spaceHaz, Date.now() / 1000)?.active)}
+          hullMissing={Math.max(0, Math.round(stats.maxHull - rawStats.hull))}
+          alloyPlates={crafted.alloy_plate ?? 0}
+          onRepairWalk={handleRepairWalk}
           onClose={() => setActiveDrawer(null)}
         />
       )}
