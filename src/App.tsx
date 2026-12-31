@@ -90,6 +90,19 @@ import { PLANET_RADIUS } from './game/generators';
 import { NAMING_XP, applyPlanetNames, createNames, setName, siteKey, siteName, type NameKind, type NameState } from './game/naming';
 import { ShipCombatModal } from './components/ShipCombatModal';
 import { HubModal } from './components/HubModal';
+import { StationModal } from './components/StationModal';
+import {
+  DOCK_FUEL,
+  abandonMission,
+  acceptMission,
+  claimMission,
+  createStations,
+  dockRefusal,
+  stationAt,
+  stationBoard,
+  type StationMission,
+  type StationsState,
+} from './game/stations';
 import { applyItem, hubApi, itemLabel, loadIdentity, saveIdentity, type HubIdentity, type HubItem } from './game/hubClient';
 import {
   beltStrike,
@@ -421,6 +434,7 @@ export default function App() {
   // Planets (typed: rocky, ocean, ringed, gas giant) followed by their landable moons.
   // Your own names for discoveries replace the generated ones everywhere (extra item E7).
   const [names, setNames] = useState<NameState>(() => initialSave.names ?? createNames());
+  const [stations, setStations] = useState<StationsState>(() => initialSave.stations ?? createStations());
   const planets = useMemo(() => applyPlanetNames(getBodiesForSun(systemX, systemY, sunIndex), names), [systemX, systemY, sunIndex, names]);
   const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
   const planet = planets[safePlanetIndex] ?? planets[0];
@@ -626,6 +640,7 @@ export default function App() {
         daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
         crew,
         names,
+        stations,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -648,7 +663,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, showToast,
     ]
   );
 
@@ -851,6 +866,7 @@ export default function App() {
       daemonOps: { posts: daemonOps.posts, runs: Object.fromEntries(daemons.filter((d) => d.runs > 0).map((d) => [d.id, d.runs])) },
       crew,
       names,
+      stations,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -866,7 +882,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1334,6 +1350,40 @@ export default function App() {
     [names, showToast]
   );
 
+  // Space stations: dock, refuel, repair and take missions (extra item E1).
+  const [dockedKey, setDockedKey] = useState<string | null>(null);
+  const station = useMemo(() => stationAt(systemX, systemY), [systemX, systemY]);
+  const docked = !!station && dockedKey === station.key && (viewMode === 'orbit' || viewMode === 'atlas');
+  useEffect(() => {
+    if (dockedKey && (!station || station.key !== dockedKey || viewMode === 'surface' || viewMode === 'cabin')) setDockedKey(null);
+  }, [dockedKey, station, viewMode]);
+  const handleDock = useCallback(() => {
+    if (!station) return;
+    const refusal = dockRefusal(station, (f) => factions.standing[f]);
+    if (refusal) return showToast(refusal);
+    if (rawStats.fuel < DOCK_FUEL) return showToast(`Docking needs ${DOCK_FUEL} fuel`);
+    setRawStats((st) => ({ ...st, fuel: Number(Math.max(0, st.fuel - DOCK_FUEL).toFixed(1)) }));
+    setDockedKey(station.key);
+    cosmosAudio.playAirlock();
+    showToast(`Docked at ${station.name}`);
+  }, [station, factions, rawStats.fuel, showToast]);
+  const handleStationClaim = useCallback(
+    (m: StationMission) => {
+      if (m.kind === 'supply' && m.resourceId && m.amount) {
+        if ((resources[m.resourceId] ?? 0) < m.amount) return showToast(`You need ${m.amount} ${m.resourceId} in the hold`);
+        setResources((r) => ({ ...r, [m.resourceId!]: Math.max(0, r[m.resourceId!] - m.amount!) }));
+      }
+      const r = claimMission(stations, m.id);
+      if (!r.mission) return;
+      setStations(r.state);
+      setRawStats((st) => ({ ...st, credits: st.credits + m.reward }));
+      setCodex((c) => recordEvent(c, `Station mission done: ${m.title}.`, Date.now()));
+      cosmosAudio.playPickup();
+      showToast(`Mission complete · +${m.reward} credits`);
+    },
+    [resources, stations, showToast]
+  );
+
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
     (action: CombatAction) => {
@@ -1344,6 +1394,7 @@ export default function App() {
       });
       const enc = r.encounter;
       const won = enc.over === 'won';
+      if (won && enc.kind === 'pirate') setStations((st) => ({ ...st, pirates: st.pirates + 1 }));
       setRawStats((s) => ({
         ...s,
         hull: Math.max(1, s.hull - r.hullDamage),
@@ -2208,6 +2259,7 @@ export default function App() {
     setDaemonOps(createDaemonOps());
     setCrew(createCrew());
     setNames(createNames());
+    setStations(createStations());
     setShipBlueprint(def.shipBlueprint);
     setPlacedStructures([]);
     setClaimedGoals(new Set());
@@ -2853,6 +2905,43 @@ export default function App() {
       )}
 
       {phase === 'playing' && activeDrawer === 'crew' && <CrewModal crew={crew} onClose={() => setActiveDrawer(null)} />}
+
+      {phase === 'playing' && activeDrawer === 'station' && (
+        <StationModal
+          station={station}
+          docked={docked}
+          inSpace={viewMode === 'orbit' || viewMode === 'atlas'}
+          refusal={station ? dockRefusal(station, (f) => factions.standing[f]) : null}
+          fuel={rawStats.fuel}
+          maxFuel={stats.maxFuel}
+          hull={rawStats.hull}
+          maxHull={stats.maxHull}
+          credits={rawStats.credits}
+          board={station && docked ? stationBoard(station, Date.now(), stations, rawStats.floraScanned) : []}
+          stations={stations}
+          floraScanned={rawStats.floraScanned}
+          holdOf={(id) => resources[id] ?? 0}
+          onDock={handleDock}
+          onBuy={(what, units, cost) => {
+            setRawStats((st) =>
+              st.credits < cost
+                ? st
+                : what === 'fuel'
+                ? { ...st, credits: st.credits - cost, fuel: Math.min(stats.maxFuel, st.fuel + units) }
+                : { ...st, credits: st.credits - cost, hull: Math.min(stats.maxHull, st.hull + units) }
+            );
+            cosmosAudio.playCraft();
+            showToast(what === 'fuel' ? `Refuelled ${units} for ${cost} credits` : `Repaired ${units} hull for ${cost} credits`);
+          }}
+          onAccept={(m) => {
+            setStations((st) => acceptMission(st, m));
+            showToast(`Mission taken: ${m.title}`);
+          }}
+          onAbandon={(id) => setStations((st) => abandonMission(st, id))}
+          onClaim={handleStationClaim}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
 
       {phase === 'playing' && activeDrawer === 'hub' && (
         <HubModal

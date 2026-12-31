@@ -24,7 +24,8 @@ export type ActiveDrawer =
   | 'factions'
   | 'colonies'
   | 'crew'
-  | 'hub';
+  | 'hub'
+  | 'station';
 
 export type LocomotionMode = 'walk' | 'fly';
 
@@ -455,6 +456,8 @@ export interface SaveData {
   crew?: import('./crew').CrewState;
   /** Your names for planets, species and landing sites (extra item E7). */
   names?: import('./naming').NameState;
+  /** Station missions and the pirate tally for bounties (extra item E1). */
+  stations?: import('./stations').StationsState;
 }
 
 export interface SurfaceNodeHUD {
