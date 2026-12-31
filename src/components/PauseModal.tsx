@@ -13,6 +13,10 @@ interface PauseModalProps {
   onToggleMusic?: () => void;
   /** Controller buttons, shown when one is connected (extra item E9). */
   controllerHelp?: [string, string][];
+  /** Graphics quality (extra item I5). */
+  quality?: 'auto' | 'low' | 'medium' | 'high';
+  qualityNote?: string;
+  onQuality?: (q: 'auto' | 'low' | 'medium' | 'high') => void;
 }
 
 export function PauseModal({
@@ -27,6 +31,9 @@ export function PauseModal({
   musicOn,
   onToggleMusic,
   controllerHelp,
+  quality,
+  qualityNote,
+  onQuality,
 }: PauseModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   return (
@@ -74,6 +81,28 @@ export function PauseModal({
           >
             Resume
           </button>
+          {onQuality && quality && (
+            <div className="text-xs text-slate-300">
+              <div className="flex items-center justify-between mb-1">
+                <span>Graphics</span>
+                {qualityNote && <span className="text-slate-500">{qualityNote}</span>}
+              </div>
+              <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label="Graphics quality">
+                {(['auto', 'low', 'medium', 'high'] as const).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    role="radio"
+                    aria-checked={quality === q}
+                    onClick={() => onQuality(q)}
+                    className={`py-1.5 rounded capitalize cursor-pointer ${quality === q ? 'bg-sky-500 text-[#05080f] font-semibold' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'}`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {onToggleMusic && (
             <button
               type="button"

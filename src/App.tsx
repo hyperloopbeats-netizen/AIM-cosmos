@@ -99,6 +99,7 @@ import { PAD_HELP, heldChanges, readPad, type PadHold } from './game/gamepad';
 import { CockpitPanel } from './components/CockpitPanel';
 import { cockpitAlarms, cockpitGauges, shouldSound, type CockpitInput } from './game/cockpit';
 import { navLine, planetNav, systemNav, type NavTarget } from './game/navigation';
+import { describeDevice, loadQualityLevel, resolveQuality, saveQualityLevel, stepDown, type QualityLevel } from './game/graphics';
 import {
   SWEEP_FUEL,
   createOrbitalScans,
@@ -315,6 +316,13 @@ export default function App() {
   const shipPlanetIdRef = useRef<string | null>(null);
   const shipOnSurfaceRef = useRef(false);
   const engineRef = useRef<CosmosWorldEngine | null>(null);
+  // Graphics quality and recovering a lost 3D view (extra item I5).
+  const [qualityLevel, setQualityLevel] = useState<QualityLevel>(() => loadQualityLevel());
+  const quality = useMemo(() => resolveQuality(qualityLevel, describeDevice()), [qualityLevel]);
+  const qualityRef = useRef(quality);
+  qualityRef.current = quality;
+  const [viewLost, setViewLost] = useState<'lost' | 'stuck' | null>(null);
+  const [engineGen, setEngineGen] = useState(0);
   const wasm = useMemo(() => initWasmKernelSync().exports, []);
 
   const [phase, setPhase] = useState<GamePhase>(() => {
@@ -1084,6 +1092,17 @@ export default function App() {
     const mount = canvasMountRef.current;
     if (!mount) return;
     const engine = new CosmosWorldEngine(mount, {
+      onContextLost: () => setViewLost('lost'),
+      onContextRestored: () => {
+        setViewLost(null);
+        // Step down so the phone is less likely to drop the view again.
+        const down = stepDown(qualityRef.current.level);
+        if (down !== qualityRef.current.level) {
+          setQualityLevel(down);
+          saveQualityLevel(down);
+          showToast(`3D view restored. Graphics lowered to ${down} to keep it steady.`);
+        } else showToast('3D view restored.');
+      },
       onSelectPlanet: (idx) => {
         cosmosAudio.playClick();
         setPlanetIndex(idx);
@@ -1265,13 +1284,21 @@ export default function App() {
       onLocomotionChange: (mode: LocomotionMode) => {
         if (mode === 'fly') setUsedFlight(true);
       },
-    });
+    }, qualityRef.current);
     engineRef.current = engine;
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [wasm, showToast, handleInteractPrompt, handlePlaceStructure]);
+  }, [wasm, showToast, handleInteractPrompt, handlePlaceStructure, engineGen]);
+  useEffect(() => {
+    engineRef.current?.setQuality(quality);
+  }, [quality]);
+  useEffect(() => {
+    if (viewLost !== 'lost') return;
+    const id = window.setTimeout(() => setViewLost((v) => (v === 'lost' ? 'stuck' : v)), 6000);
+    return () => window.clearTimeout(id);
+  }, [viewLost]);
 
   // Wildlife spawns follow each planet's populations, read when you arrive (roadmap item 18).
   const creatureCounts = useMemo(
@@ -1308,6 +1335,8 @@ export default function App() {
     viewMode, phase, sun, planets, safePlanetIndex,
     activeTerrain, activeAtmosphere, activeFlora, upgrades, weapon, survival.ammo,
     resources, placedStructures, buildMode, selectedStructureKind, dslBlocks, worldDeltas, creatureCounts,
+    // A rebuilt 3D view needs the whole state again.
+    engineGen,
   ]);
 
   // Continuous Daemon + Outpost Structure scheduler loop (2Hz).
@@ -3332,6 +3361,30 @@ export default function App() {
         />
       )}
 
+      {viewLost && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-6" role="alert">
+          <div className="hud-surface rounded-lg border border-slate-600/50 p-5 max-w-sm text-center text-sm text-slate-200 flex flex-col gap-3">
+            <p>{viewLost === 'lost' ? 'The browser dropped the 3D view. Restoring it…' : 'The 3D view did not come back by itself.'}</p>
+            {viewLost === 'stuck' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const down = stepDown(quality.level);
+                  setQualityLevel(down);
+                  saveQualityLevel(down);
+                  setViewLost(null);
+                  setEngineGen((g) => g + 1);
+                }}
+                className="px-3 py-2 rounded bg-[#f59e0b] text-[#05080f] font-semibold cursor-pointer"
+              >
+                Rebuild the 3D view
+              </button>
+            )}
+            <p className="text-xs text-slate-400">Your game is saved. Rebuilding also lowers the graphics setting.</p>
+          </div>
+        </div>
+      )}
+
       {phase === 'playing' && encounter && (
         <ShipCombatModal
           encounter={encounter}
@@ -3645,6 +3698,14 @@ export default function App() {
           onReset={handleReset}
           musicOn={musicOn}
           controllerHelp={padConnected ? PAD_HELP : undefined}
+          quality={qualityLevel}
+          qualityNote={qualityLevel === 'auto' ? `Auto chose ${quality.level}` : undefined}
+          onQuality={(lv) => {
+            setQualityLevel(lv);
+            saveQualityLevel(lv);
+            const next = resolveQuality(lv, describeDevice());
+            if (next.antialias !== quality.antialias) showToast('Edge smoothing changes the next time the game loads.');
+          }}
           onToggleMusic={() => {
             const next = !musicOn;
             cosmosAudio.setMusicOn(next);

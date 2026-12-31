@@ -175,6 +175,9 @@ export interface WorldTelemetry {
 }
 
 export interface WorldCallbacks {
+  /** The browser dropped or restored the 3D view (extra item I5). */
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
   onSelectPlanet?: (index: number) => void;
   onTargetNode?: (node: SurfaceNodeHUD | null) => void;
   onTargetCreature?: (target: CombatTargetHUD | null) => void;
@@ -459,20 +462,26 @@ export class CosmosWorldEngine {
   private lastStructuresSignature = '';
   private projGeo = new THREE.SphereGeometry(0.18, 6, 6);
 
-  constructor(container: HTMLElement, callbacks: WorldCallbacks = {}) {
+  constructor(
+    container: HTMLElement,
+    callbacks: WorldCallbacks = {},
+    /** Graphics quality (extra item I5). Antialiasing is fixed for the renderer's life. */
+    quality: { maxPixelRatio: number; shadows: boolean; antialias: boolean } = { maxPixelRatio: 2, shadows: true, antialias: true }
+  ) {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.maxPixelRatio = quality.maxPixelRatio;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && quality.antialias,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     container.appendChild(this.renderer.domElement);
@@ -499,7 +508,7 @@ export class CosmosWorldEngine {
     this.keyLight = new THREE.DirectionalLight(0xffe7c2, 2.35);
     this.keyLight.position.set(40, 88, 36);
     if (!this.isSoftwareGl) {
-      this.keyLight.castShadow = true;
+      this.keyLight.castShadow = quality.shadows;
       this.keyLight.shadow.mapSize.set(1024, 1024);
       this.keyLight.shadow.camera.near = 1;
       this.keyLight.shadow.camera.far = 3600;
@@ -3287,7 +3296,7 @@ export class CosmosWorldEngine {
   }
 
   private loop = (): void => {
-    if (this.destroyed) return;
+    if (this.destroyed || this.contextLost) return;
     const now = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTs) / 1000));
     this.lastFrameTs = now;
@@ -3428,7 +3437,48 @@ export class CosmosWorldEngine {
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     el.addEventListener('wheel', this.onWheel, { passive: true });
-    el.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    // A phone can drop the 3D view under memory pressure. Pause, then carry on when the browser restores it.
+    el.addEventListener('webglcontextlost', this.onContextLost);
+    el.addEventListener('webglcontextrestored', this.onContextRestored);
+  }
+
+  private contextLost = false;
+  private maxPixelRatio = 2;
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.callbacks.onContextLost?.();
+  };
+
+  private onContextRestored = (): void => {
+    if (this.destroyed) return;
+    this.contextLost = false;
+    this.lastFrameTs = performance.now();
+    this.callbacks.onContextRestored?.();
+    this.loop();
+  };
+
+  /** Changes pixel ratio and shadows without rebuilding the world (extra item I5). */
+  public setQuality(q: { maxPixelRatio: number; shadows: boolean }): void {
+    if (this.isSoftwareGl) return;
+    this.maxPixelRatio = q.maxPixelRatio;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.maxPixelRatio));
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h);
+    if (this.renderer.shadowMap.enabled !== q.shadows) {
+      this.renderer.shadowMap.enabled = q.shadows;
+      this.keyLight.castShadow = q.shadows;
+      // Materials compile shadow code in, so they need a rebuild when shadows change.
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (!m) return;
+        for (const mat of Array.isArray(m) ? m : [m]) mat.needsUpdate = true;
+      });
+    }
   }
 
   public dispose(): void {
