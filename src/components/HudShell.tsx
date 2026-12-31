@@ -1016,6 +1016,7 @@ export function HudShell({
                 <ToolBtn icon={<Users className="w-3 h-3" />} label="Colonies" compact active={activeDrawer === 'colonies'} onClick={() => openDrawerAndCloseTools('colonies')} />
                 <ToolBtn icon={<HeartHandshake className="w-3 h-3" />} label="Crew" compact active={activeDrawer === 'crew'} onClick={() => openDrawerAndCloseTools('crew')} />
                 <ToolBtn icon={<Satellite className="w-3 h-3" />} label="Station" compact active={activeDrawer === 'station'} onClick={() => openDrawerAndCloseTools('station')} />
+                <ToolBtn icon={<Radar className="w-3 h-3" />} label="Signals" compact active={activeDrawer === 'signals'} onClick={() => openDrawerAndCloseTools('signals')} />
                 <ToolBtn icon={<Globe2 className="w-3 h-3" />} label="Hub" compact active={activeDrawer === 'hub'} onClick={() => openDrawerAndCloseTools('hub')} />
               </div>
 
