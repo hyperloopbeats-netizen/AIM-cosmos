@@ -33,6 +33,20 @@ export default defineConfig(() => {
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
+    build: {
+      rollupOptions: {
+        output: {
+          // Libraries change rarely, so they get their own files that browsers keep cached
+          // between game updates (extra item I9).
+          manualChunks(id: string) {
+            if (id.includes('node_modules/three/')) return 'three';
+            if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react';
+            if (id.includes('node_modules/lucide-react')) return 'icons';
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
