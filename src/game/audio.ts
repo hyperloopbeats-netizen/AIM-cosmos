@@ -1,4 +1,5 @@
 // Zero-dependency procedural Web Audio synthesizer for AIM Cosmos
+import { MOODS, arpNoteAt, chordAt, type MusicMood } from './music';
 
 class CosmosAudioEngine {
   private ctx: AudioContext | null = null;
@@ -22,6 +23,9 @@ class CosmosAudioEngine {
     }
     if (this.windGain && this.ctx) {
       this.windGain.gain.setTargetAtTime(m ? 0 : this.windLevel, this.ctx.currentTime, 0.15);
+    }
+    if (this.musicBus && this.ctx) {
+      this.musicBus.gain.setTargetAtTime(m || !this.musicOn ? 0 : 1, this.ctx.currentTime, 0.15);
     }
   }
 
@@ -110,6 +114,112 @@ class CosmosAudioEngine {
     this.droneFilter?.frequency.setTargetAtTime(s.filterHz, t, 1.2);
     this.droneGain.gain.setTargetAtTime(this.muted ? 0 : this.droneLevel, t, 1.2);
     this.windGain?.gain.setTargetAtTime(this.muted ? 0 : this.windLevel, t, 1.2);
+  }
+
+  // ---------- music that follows the moment (extra item E8) ----------
+  private musicOn = true;
+  private musicMood: MusicMood | null = null;
+  private musicBus: GainNode | null = null;
+  private padFilter: BiquadFilterNode | null = null;
+  private padOscs: OscillatorNode[] = [];
+  private padGains: GainNode[] = [];
+  private musicTimer: ReturnType<typeof setTimeout> | null = null;
+  private musicStep = 0;
+
+  public isMusicOn(): boolean {
+    return this.musicOn;
+  }
+
+  public setMusicOn(on: boolean): void {
+    this.musicOn = on;
+    if (this.musicBus && this.ctx) this.musicBus.gain.setTargetAtTime(on && !this.muted ? 1 : 0, this.ctx.currentTime, 0.4);
+  }
+
+  /** Crossfades the score to a new mood. Calling it again with the same mood does nothing. */
+  public setMusicMood(mood: MusicMood): void {
+    if (mood === this.musicMood) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.musicMood = mood;
+    const spec = MOODS[mood];
+    if (!this.musicBus) {
+      this.musicBus = ctx.createGain();
+      this.musicBus.gain.value = this.musicOn && !this.muted ? 1 : 0;
+      this.musicBus.connect(ctx.destination);
+      this.padFilter = ctx.createBiquadFilter();
+      this.padFilter.type = 'lowpass';
+      this.padFilter.connect(this.musicBus);
+    }
+    const t = ctx.currentTime;
+    this.padFilter!.frequency.setTargetAtTime(spec.brightness, t, 1.5);
+    // Fade the old pad out and bring a new one in on the mood's first chord.
+    for (const g of this.padGains) g.gain.setTargetAtTime(0, t, 0.8);
+    for (const o of this.padOscs) {
+      try {
+        o.stop(t + 3);
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.padGains = [];
+    this.padOscs = chordAt(mood, 0).map((f) => {
+      const o = ctx.createOscillator();
+      o.type = spec.wave === 'sawtooth' ? 'triangle' : spec.wave;
+      o.frequency.value = f;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(spec.padGain, t + 2.5);
+      o.connect(g);
+      g.connect(this.padFilter!);
+      o.start(t);
+      this.padGains.push(g);
+      return o;
+    });
+    this.musicStep = 0;
+    if (this.musicTimer) clearTimeout(this.musicTimer);
+    const tick = () => {
+      const c = this.ctx;
+      const m = this.musicMood;
+      if (!c || !m) return;
+      const sp = MOODS[m];
+      const step = this.musicStep++;
+      if (step % 8 === 0 && step > 0) {
+        const chord = chordAt(m, step / 8);
+        this.padOscs.forEach((o, i) => chord[i] && o.frequency.setTargetAtTime(chord[i], c.currentTime, 0.6));
+      }
+      const note = arpNoteAt(m, step);
+      if (note && this.musicOn && !this.muted && this.musicBus) {
+        const now = c.currentTime;
+        const o = c.createOscillator();
+        o.type = sp.wave;
+        o.frequency.value = note;
+        const g = c.createGain();
+        g.gain.setValueAtTime(0, now);
+        g.gain.linearRampToValueAtTime(sp.arpGain, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + sp.step * 1.8);
+        o.connect(g);
+        g.connect(this.musicBus);
+        o.start(now);
+        o.stop(now + sp.step * 2);
+      }
+      this.musicTimer = setTimeout(tick, sp.step * 1000);
+    };
+    this.musicTimer = setTimeout(tick, spec.step * 1000);
+  }
+
+  public stopMusic(): void {
+    if (this.musicTimer) clearTimeout(this.musicTimer);
+    this.musicTimer = null;
+    const t = this.ctx?.currentTime ?? 0;
+    for (const o of this.padOscs) {
+      try {
+        o.stop(t + 0.5);
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.padOscs = [];
+    this.musicMood = null;
   }
 
   public playClick(): void {
