@@ -94,6 +94,7 @@ import { StationModal } from './components/StationModal';
 import { SignalsModal } from './components/SignalsModal';
 import { OrbitalScanModal } from './components/OrbitalScanModal';
 import { BOARD_LOOT_MULT, applyWalk, spacewalk, walkRefusal } from './game/spacewalk';
+import { pickMood } from './game/music';
 import {
   SWEEP_FUEL,
   createOrbitalScans,
@@ -1475,6 +1476,56 @@ export default function App() {
     cosmosAudio.playAirlock();
     showToast(walk.text);
   }, [survival, spaceHaz, stats.maxHull, rawStats.hull, crafted, showToast]);
+
+  // Music that follows the moment (extra item E8): danger, discovery, landing, surface or cruise.
+  const [musicOn, setMusicOn] = useState(() => {
+    try {
+      return localStorage.getItem('aim-cosmos-music') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    cosmosAudio.setMusicOn(musicOn);
+    // Only the first render reads the stored choice; the pause menu sets it after that.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const discoveryAtRef = useRef(0);
+  const landedAtRef = useRef(0);
+  const discoverySnapRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${rawStats.floraScanned}|${Object.keys(codex.species).length}|${siteState.explored.length}|${orbitalScans.found.length}|${visitedSystems.size}`;
+    if (discoverySnapRef.current !== null && discoverySnapRef.current !== key) discoveryAtRef.current = Date.now();
+    discoverySnapRef.current = key;
+  }, [rawStats.floraScanned, codex.species, siteState.explored.length, orbitalScans.found.length, visitedSystems.size]);
+  useEffect(() => {
+    if (viewMode === 'surface') landedAtRef.current = Date.now();
+  }, [viewMode, planet.id]);
+  const moodCtxRef = useRef({ viewMode, encounter: false, health: 1, storm: false });
+  moodCtxRef.current = {
+    viewMode,
+    encounter: encounter !== null,
+    health: survival.health / Math.max(1, survival.maxHealth),
+    storm: !!stormState(spaceHaz, Date.now() / 1000)?.active,
+  };
+  useEffect(() => {
+    if (phase !== 'playing') {
+      cosmosAudio.stopMusic();
+      return;
+    }
+    const update = () => {
+      const m = moodCtxRef.current;
+      cosmosAudio.setMusicMood(
+        pickMood({
+          viewMode: m.viewMode, inCombat: m.encounter, stormActive: m.storm, healthPct: m.health,
+          now: Date.now(), discoveryAt: discoveryAtRef.current, landedAt: landedAtRef.current,
+        })
+      );
+    };
+    update();
+    const id = window.setInterval(update, 2000);
+    return () => window.clearInterval(id);
+  }, [phase]);
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
@@ -3441,6 +3492,17 @@ export default function App() {
             setPhase('title');
           }}
           onReset={handleReset}
+          musicOn={musicOn}
+          onToggleMusic={() => {
+            const next = !musicOn;
+            cosmosAudio.setMusicOn(next);
+            setMusicOn(next);
+            try {
+              localStorage.setItem('aim-cosmos-music', next ? 'on' : 'off');
+            } catch {
+              /* storage may be unavailable */
+            }
+          }}
           onExportSave={handleExportSave}
           onImportSave={handleImportSave}
         />

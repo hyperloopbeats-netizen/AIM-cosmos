@@ -8,6 +8,9 @@ interface PauseModalProps {
   onTitle: () => void;
   onExportSave: () => void;
   onImportSave: (file: File) => void;
+  /** Music on or off, apart from sound effects (extra item E8). */
+  musicOn?: boolean;
+  onToggleMusic?: () => void;
 }
 
 export function PauseModal({
@@ -19,6 +22,8 @@ export function PauseModal({
   onTitle,
   onExportSave,
   onImportSave,
+  musicOn,
+  onToggleMusic,
 }: PauseModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   return (
@@ -52,6 +57,16 @@ export function PauseModal({
           >
             Resume
           </button>
+          {onToggleMusic && (
+            <button
+              type="button"
+              onClick={onToggleMusic}
+              aria-pressed={musicOn}
+              className="w-full py-2 text-xs font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+              Music: {musicOn ? 'On' : 'Off'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onTitle}
