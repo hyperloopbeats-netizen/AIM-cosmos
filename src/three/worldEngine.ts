@@ -3304,6 +3304,7 @@ export class CosmosWorldEngine {
     if ((this.viewMode !== 'atlas' || this.isTitle) && this.currentSun) {
       this.stepSimulation(dt);
       this.renderer.render(this.scene, this.camera);
+      this.framesDrawn += 1;
     }
     if (this.isSoftwareGl) this.afterDraw(this.loop);
     else this.frameId = requestAnimationFrame(this.loop);
@@ -3462,6 +3463,19 @@ export class CosmosWorldEngine {
   };
 
   /** Changes pixel ratio and shadows without rebuilding the world (extra item I5). */
+  private framesDrawn = 0;
+
+  /** Read-only numbers for the browser playtest (extra item I10). */
+  public playtestSnapshot(): { frames: number; viewMode: ViewMode; dir: [number, number, number]; alt: number; contextLost: boolean } {
+    return {
+      frames: this.framesDrawn,
+      viewMode: this.viewMode,
+      dir: [this.playerDir.x, this.playerDir.y, this.playerDir.z],
+      alt: this.playerAlt,
+      contextLost: this.contextLost,
+    };
+  }
+
   public setQuality(q: { maxPixelRatio: number; shadows: boolean }): void {
     if (this.isSoftwareGl) return;
     this.maxPixelRatio = q.maxPixelRatio;

@@ -2178,6 +2178,25 @@ export default function App() {
     setRawStats((s) => ({ ...s, planetsLanded: s.planetsLanded + 1 }));
   }, [planets, upgrades.atmosShield, baseRecords, sitesWithHidden, orbitalScans.claimed, showToast]);
 
+  // With ?playtest in the address, the automated browser playtest can read the game
+  // state and warp or land without clicking through screens (extra item I10).
+  const playtestRef = useRef({ phase, viewMode, planetIndex: safePlanetIndex, system: systemKeyOf(sun), planets: planets.length, jump: handleJumpToSystem, land: handleLandPlanet });
+  playtestRef.current = { phase, viewMode, planetIndex: safePlanetIndex, system: systemKeyOf(sun), planets: planets.length, jump: handleJumpToSystem, land: handleLandPlanet };
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('playtest')) return;
+    const w = window as typeof window & { __aimPlaytest?: unknown };
+    w.__aimPlaytest = {
+      state: () => {
+        const r = playtestRef.current;
+        return { phase: r.phase, viewMode: r.viewMode, planetIndex: r.planetIndex, system: r.system, planets: r.planets, engine: engineRef.current?.playtestSnapshot() ?? null };
+      },
+      jump: (x: number, y: number, sunIdx = 0) => playtestRef.current.jump(x, y, sunIdx),
+      land: (idx: number) => playtestRef.current.land(idx),
+    };
+    return () => { delete w.__aimPlaytest; };
+  }, []);
+
+
   // Flight rules on every view change (orbital mechanics v2):
   //  - taking off from a surface burns launch fuel, more on heavy worlds
   //  - arriving on another planet's surface is a Hohmann transfer, cheaper in a window
