@@ -222,6 +222,27 @@ class CosmosAudioEngine {
     this.musicMood = null;
   }
 
+  /** Two-tone cockpit alarm (extra item E10). */
+  public playAlarm(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [0, 0.22].forEach((offset, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.value = i === 0 ? 880 : 660;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, now + offset);
+      g.gain.linearRampToValueAtTime(0.035, now + offset + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.2);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.22);
+    });
+  }
+
   public playClick(): void {
     if (this.muted) return;
     const ctx = this.ensureContext();

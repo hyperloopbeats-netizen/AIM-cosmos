@@ -96,6 +96,8 @@ import { OrbitalScanModal } from './components/OrbitalScanModal';
 import { BOARD_LOOT_MULT, applyWalk, spacewalk, walkRefusal } from './game/spacewalk';
 import { pickMood } from './game/music';
 import { PAD_HELP, heldChanges, readPad, type PadHold } from './game/gamepad';
+import { CockpitPanel } from './components/CockpitPanel';
+import { cockpitAlarms, cockpitGauges, shouldSound, type CockpitInput } from './game/cockpit';
 import {
   SWEEP_FUEL,
   createOrbitalScans,
@@ -1604,6 +1606,35 @@ export default function App() {
       for (const h of prevHeld) engineRef.current?.setActionHeld(h, false);
     };
   }, [padConnected, phase]);
+
+  // A cockpit that reacts (extra item E10): gauges and alarms from the ship's real numbers, shown in space.
+  const [cockpitCollapsed, setCockpitCollapsed] = useState(false);
+  const cockpitInput: CockpitInput = {
+    fuel: rawStats.fuel, maxFuel: stats.maxFuel, hull: rawStats.hull, maxHull: stats.maxHull,
+    cargoUsed, cargoCapacity: stats.cargoCapacity,
+    radiationPerMin: radiationPerMinute(spaceHaz, Date.now() / 1000, upgrades.atmosShield),
+    stormActive: !!stormState(spaceHaz, Date.now() / 1000)?.active,
+    hostileNearby: !!encounter && !encounter.over && encounter.hostile,
+    powerUsed: shipPowerUsed(daemons, poweredDaemons), powerCap: daemonPowerCap,
+  };
+  const inSpaceView = viewMode === 'orbit' || viewMode === 'atlas';
+  const alarms = inSpaceView ? cockpitAlarms(cockpitInput) : [];
+  const alarmsRef = useRef(alarms);
+  alarmsRef.current = alarms;
+  const alarmSoundRef = useRef({ at: 0, ids: '' });
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    const check = () => {
+      const r = shouldSound(alarmsRef.current, alarmSoundRef.current.at, alarmSoundRef.current.ids, Date.now());
+      if (r.sound) {
+        cosmosAudio.playAlarm();
+        alarmSoundRef.current = { at: Date.now(), ids: r.ids };
+      } else if (!r.ids) alarmSoundRef.current.ids = '';
+    };
+    check();
+    const id = window.setInterval(check, 1000);
+    return () => window.clearInterval(id);
+  }, [phase]);
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
@@ -3256,6 +3287,15 @@ export default function App() {
           credits={rawStats.credits}
           onApplyItem={applyHubItem}
           onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {phase === 'playing' && viewMode === 'orbit' && !activeDrawer && !encounter && (
+        <CockpitPanel
+          gauges={cockpitGauges(cockpitInput)}
+          alarms={alarms}
+          collapsed={cockpitCollapsed}
+          onToggle={() => setCockpitCollapsed((c) => !c)}
         />
       )}
 
