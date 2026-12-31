@@ -50,7 +50,7 @@ import { landingCheck, landingRefusal } from './game/landingRules';
 import { effectiveHazard, threatProfile } from './game/difficulty';
 import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { descentProfile, landingFuel } from './game/flightModel';
-import { landingSitesFor, terrainForSite } from './game/landingSites';
+import { landingSitesFor, siteAtDir, terrainForSite } from './game/landingSites';
 import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
 import { TradeTerminalModal } from './components/TradeTerminalModal';
 import { LogisticsModal } from './components/LogisticsModal';
@@ -92,6 +92,19 @@ import { ShipCombatModal } from './components/ShipCombatModal';
 import { HubModal } from './components/HubModal';
 import { StationModal } from './components/StationModal';
 import { SignalsModal } from './components/SignalsModal';
+import { OrbitalScanModal } from './components/OrbitalScanModal';
+import {
+  SWEEP_FUEL,
+  createOrbitalScans,
+  hiddenReward,
+  hiddenSiteFor,
+  markClaimed,
+  markFound,
+  pulse,
+  startSweep,
+  type OrbitalScanState,
+  type ScanSweep,
+} from './game/orbitalScan';
 import { createSpaceSites, exploreSite, markExplored, spaceSites as sitesInSystem, type SiteOutcome, type SpaceSite, type SpaceSitesState } from './game/spaceSites';
 import {
   DOCK_FUEL,
@@ -438,6 +451,9 @@ export default function App() {
   const [names, setNames] = useState<NameState>(() => initialSave.names ?? createNames());
   const [stations, setStations] = useState<StationsState>(() => initialSave.stations ?? createStations());
   const [siteState, setSiteState] = useState<SpaceSitesState>(() => initialSave.spaceSites ?? createSpaceSites());
+  const [orbitalScans, setOrbitalScans] = useState<OrbitalScanState>(() => initialSave.orbitalScans ?? createOrbitalScans());
+  const [scanIdx, setScanIdx] = useState<number | null>(null);
+  const [sweep, setSweep] = useState<ScanSweep | null>(null);
   const planets = useMemo(() => applyPlanetNames(getBodiesForSun(systemX, systemY, sunIndex), names), [systemX, systemY, sunIndex, names]);
   const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
   const planet = planets[safePlanetIndex] ?? planets[0];
@@ -645,6 +661,7 @@ export default function App() {
         names,
         stations,
         spaceSites: siteState,
+        orbitalScans,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -667,7 +684,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, siteState, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, siteState, orbitalScans, showToast,
     ]
   );
 
@@ -872,6 +889,7 @@ export default function App() {
       names,
       stations,
       spaceSites: siteState,
+      orbitalScans,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -887,7 +905,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, siteState, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, siteState, orbitalScans, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1860,6 +1878,18 @@ export default function App() {
     [planWarpRoute, systemX, systemY, warpDrive.range, rawStats.fuel, showToast, planet, upgrades.warpDrive, factions, startEncounter]
   );
 
+  // Landing sites, plus a hidden site once you've found it from orbit (extra item E5). Bases keep only the home pad.
+  const sitesWithHidden = useCallback(
+    (p: (typeof planets)[number]) => {
+      const hasStructures = placedStructures.some((s) => s.planetId === p.id);
+      const list = landingSitesFor(p, { hasStructures });
+      const hidden = hiddenSiteFor(p);
+      if (hasStructures || !hidden || !orbitalScans.found.includes(p.id)) return list;
+      return [...list, siteAtDir(p, hidden.dir, 'hidden', `${hidden.label} (found from orbit)`)];
+    },
+    [placedStructures, orbitalScans.found]
+  );
+
   const handleLandPlanet = useCallback((idx: number, siteId?: string) => {
     const target = planets[idx];
     if (target && !baseRecords.some((b) => b.planetId === target.id)) {
@@ -1872,7 +1902,21 @@ export default function App() {
     cosmosAudio.playClick();
     setPlanetIndex(idx);
     // A chosen landing site sets the landscape around the pad; the home pad keeps the planet as generated.
-    const site = target && siteId ? landingSitesFor(target, { hasStructures: placedStructures.some((s) => s.planetId === target.id) }).find((s) => s.id === siteId) : undefined;
+    const site = target && siteId ? sitesWithHidden(target).find((s) => s.id === siteId) : undefined;
+    // The first landing at a hidden site pays out.
+    const hidden = target && site?.id === 'hidden' ? hiddenSiteFor(target) : null;
+    if (target && hidden && !orbitalScans.claimed.includes(target.id)) {
+      const reward = hiddenReward(hidden, target);
+      setOrbitalScans((st) => markClaimed(st, target.id));
+      setResources((r) => {
+        const next = { ...r };
+        for (const [k, v] of Object.entries(reward.loot)) next[k as ResourceId] += v ?? 0;
+        return next;
+      });
+      setRawStats((st) => ({ ...st, credits: st.credits + reward.credits, researchXp: st.researchXp + reward.xp }));
+      setCodex((c) => recordEvent(c, `${hidden.label} on ${target.name}: ${reward.text}`, Date.now()));
+      window.setTimeout(() => showToast(`${hidden.label}: ${reward.text} +${reward.xp} XP`), 1200);
+    }
     setTerrainOverride(target && site && site.dir ? terrainForSite(target.terrain, site) : null);
     setAtmosphereOverride(null);
     setFloraOverride(null);
@@ -1880,7 +1924,7 @@ export default function App() {
     setViewMode('surface');
     setActiveDrawer(null);
     setRawStats((s) => ({ ...s, planetsLanded: s.planetsLanded + 1 }));
-  }, [planets, upgrades.atmosShield, baseRecords, placedStructures, showToast]);
+  }, [planets, upgrades.atmosShield, baseRecords, sitesWithHidden, orbitalScans.claimed, showToast]);
 
   // Flight rules on every view change (orbital mechanics v2):
   //  - taking off from a surface burns launch fuel, more on heavy worlds
@@ -2307,6 +2351,7 @@ export default function App() {
     setNames(createNames());
     setStations(createStations());
     setSiteState(createSpaceSites());
+    setOrbitalScans(createOrbitalScans());
     setShipBlueprint(def.shipBlueprint);
     setPlacedStructures([]);
     setClaimedGoals(new Set());
@@ -2408,13 +2453,17 @@ export default function App() {
           landingSitesFor={(idx) => {
             const p = planets[idx];
             return p
-              ? landingSitesFor(p, { hasStructures: placedStructures.some((s) => s.planetId === p.id) }).map((site) => ({
+              ? sitesWithHidden(p).map((site) => ({
                   ...site,
                   label: siteName(names, p.id, site.id, site.label),
                 }))
               : [];
           }}
           canName={(idx) => !!planets[idx] && !!codex.worlds[planets[idx].id]}
+          onOrbitalScan={(idx) => {
+            setScanIdx(idx);
+            setSweep(null);
+          }}
           onRenamePlanet={(idx, n) => planets[idx] && handleRename('planets', planets[idx].id, n, planets[idx].name)}
           onRenameSite={(idx, siteId, n) => {
             const p = planets[idx];
@@ -2952,6 +3001,39 @@ export default function App() {
       )}
 
       {phase === 'playing' && activeDrawer === 'crew' && <CrewModal crew={crew} onClose={() => setActiveDrawer(null)} />}
+
+      {phase === 'playing' && scanIdx !== null && planets[scanIdx] && (() => {
+        const sp = planets[scanIdx];
+        const hidden = hiddenSiteFor(sp);
+        // A world with nothing hidden still reads, but every pulse comes back empty.
+        const target = hidden ?? { planetId: sp.id, kind: 'ruin' as const, label: '', cell: [-99, -99] as [number, number], dir: [0, 1, 0] as [number, number, number] };
+        return (
+          <OrbitalScanModal
+            planetName={sp.name}
+            hasSite={!!hidden}
+            alreadyFound={hidden && orbitalScans.found.includes(sp.id) ? hidden.label : null}
+            sweep={sweep && sweep.planetId === sp.id ? sweep : null}
+            fuel={rawStats.fuel}
+            onStart={() => {
+              if (rawStats.fuel < SWEEP_FUEL) return showToast(`A sweep needs ${SWEEP_FUEL} fuel`);
+              setRawStats((st) => ({ ...st, fuel: Number(Math.max(0, st.fuel - SWEEP_FUEL).toFixed(1)) }));
+              setSweep(startSweep(sp.id));
+            }}
+            onPulse={(x, y) => {
+              if (!sweep) return;
+              const next = pulse(sweep, target, x, y);
+              setSweep(next);
+              cosmosAudio.playClick();
+              if (next.found && !sweep.found && hidden) {
+                setOrbitalScans((st) => markFound(st, sp.id));
+                setRawStats((st) => ({ ...st, researchXp: st.researchXp + 15 }));
+                showToast(`${hidden.label} found on ${sp.name}. It's now a landing site.`);
+              }
+            }}
+            onClose={() => setScanIdx(null)}
+          />
+        );
+      })()}
 
       {phase === 'playing' && activeDrawer === 'signals' && (
         <SignalsModal

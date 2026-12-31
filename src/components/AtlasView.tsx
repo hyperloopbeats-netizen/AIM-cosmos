@@ -41,6 +41,8 @@ interface AtlasViewProps {
   canName?: (planetIdx: number) => boolean;
   onRenamePlanet?: (planetIdx: number, name: string) => void;
   onRenameSite?: (planetIdx: number, siteId: string, name: string) => void;
+  /** Open the orbital scan for a world (extra item E5). */
+  onOrbitalScan?: (planetIdx: number) => void;
 }
 
 export function AtlasView({
@@ -66,6 +68,7 @@ export function AtlasView({
   canName,
   onRenamePlanet,
   onRenameSite,
+  onOrbitalScan,
 }: AtlasViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [centerX, setCenterX] = useState(systemX);
@@ -414,6 +417,15 @@ export function AtlasView({
                   >
                     {transferLabelFor?.(idx) ? `Land · ${transferLabelFor(idx)}` : 'Land'}
                   </button>
+                  )}
+                  {onOrbitalScan && p.worldType !== 'gas_giant' && (
+                    <button
+                      type="button"
+                      onClick={() => onOrbitalScan(idx)}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-700 text-[11px] font-medium cursor-pointer shrink-0"
+                    >
+                      Scan
+                    </button>
                   )}
                   {landingSitesFor && p.worldType !== 'gas_giant' && (
                     <button
