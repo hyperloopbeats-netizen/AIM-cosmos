@@ -47,8 +47,11 @@ import {
   takeDeliveries,
   updateBases,
   type HubPlayer,
+  type HubState,
 } from './src/server/galaxyHub.ts';
 import { HubStore } from './src/server/hubStore.ts';
+import { FirestoreHubStore, firestoreDocDb } from './src/server/hubFirestore.ts';
+import type { HubBackend } from './src/server/hubBackend.ts';
 
 dotenv.config();
 
@@ -312,18 +315,38 @@ app.post('/api/agents/envoy', async (req, res) => {
 });
 
 // Shared galaxy, async multiplayer (roadmap item 23). Players join by choice from the Galaxy Hub screen.
-const hub = new HubStore(process.env.HUB_DATA_PATH || path.resolve(__dirname, 'data', 'hub.json'));
+// HUB_STORE=firestore keeps it in Firestore (several server copies, nothing lost on restart);
+// otherwise it lives in a JSON file on this server.
+const hub: HubBackend =
+  process.env.HUB_STORE === 'firestore'
+    ? new FirestoreHubStore(await firestoreDocDb(process.env.HUB_FIRESTORE_PREFIX || 'hub_'))
+    : new HubStore(process.env.HUB_DATA_PATH || path.resolve(__dirname, 'data', 'hub.json'));
+hub.ready.then(
+  () => console.log(`Shared galaxy ready (${process.env.HUB_STORE === 'firestore' ? 'Firestore' : 'file'} store).`),
+  (err) => console.error('Shared galaxy could not load its data:', err),
+);
 const hubLimiter = new RateLimiter(90, 60_000);
 const joinLimiter = new RateLimiter(5, 3_600_000);
 
-function hubGuard(req: express.Request, res: express.Response): HubPlayer | null {
+type HubHandler = (req: express.Request, res: express.Response) => Promise<unknown>;
+/** Waits for the galaxy to load and turns a storage failure into a 503 instead of a crash. */
+const hubRoute = (fn: HubHandler) => (req: express.Request, res: express.Response) => {
+  hub.ready
+    .then(() => fn(req, res))
+    .catch((err) => {
+      console.error('Shared galaxy request failed:', err);
+      if (!res.headersSent) res.status(503).json({ error: 'The shared galaxy is unavailable right now.' });
+    });
+};
+
+async function hubGuard(req: express.Request, res: express.Response): Promise<HubPlayer | null> {
   const now = Date.now();
   if (!hubLimiter.allow(clientKey(req), now)) {
     res.setHeader('Retry-After', '30');
     res.status(429).json({ error: 'Too many requests. Try again in a moment.' });
     return null;
   }
-  hub.set(expireOffers(hub.state, now));
+  await hub.update((s) => ({ state: expireOffers(s, now) }));
   const auth = req.get('authorization') ?? '';
   const player = authPlayer(hub.state, auth.startsWith('Bearer ') ? auth.slice(7) : '');
   if (!player) {
@@ -333,72 +356,71 @@ function hubGuard(req: express.Request, res: express.Response): HubPlayer | null
   return player;
 }
 
-function hubSend<T extends object>(res: express.Response, r: ({ state: typeof hub.state } & T) | { error: string }, pick: (r: T) => object) {
+async function hubSend<T extends { state: HubState }>(res: express.Response, change: (s: HubState) => T | { error: string }, pick: (r: T) => object) {
+  const r = await hub.update(change);
   if ('error' in r) return res.status(400).json({ error: r.error });
-  hub.set(r.state);
   return res.json(pick(r));
 }
 
-app.post('/api/hub/register', (req, res) => {
+app.post('/api/hub/register', hubRoute(async (req, res) => {
   const now = Date.now();
   if (!joinLimiter.allow(clientKey(req), now)) return res.status(429).json({ error: 'Too many new players from here. Try again later.' });
-  const r = registerPlayer(hub.state, now);
+  const r = await hub.update((s) => registerPlayer(s, now));
   if ('error' in r) return res.status(503).json({ error: r.error });
-  hub.set(r.state);
   return res.json({ token: r.token, callsign: r.player.callsign });
-});
+}));
 
-app.get('/api/hub/me', (req, res) => {
-  const p = hubGuard(req, res);
+app.get('/api/hub/me', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
   if (p) res.json({ callsign: p.callsign, bases: p.bases.length });
-});
+}));
 
-app.delete('/api/hub/me', (req, res) => {
-  const p = hubGuard(req, res);
+app.delete('/api/hub/me', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
   if (!p) return;
-  hub.set(removePlayer(hub.state, p.id));
+  await hub.update((s) => ({ state: removePlayer(s, p.id) }));
   res.json({ ok: true });
-});
+}));
 
-app.put('/api/hub/bases', (req, res) => {
-  const p = hubGuard(req, res);
-  if (p) hubSend(res, updateBases(hub.state, p.id, req.body?.bases, Date.now()), (r) => ({ count: r.count }));
-});
+app.put('/api/hub/bases', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
+  if (p) await hubSend(res, (s) => updateBases(s, p.id, req.body?.bases, Date.now()), (r) => ({ count: r.count }));
+}));
 
-app.get('/api/hub/map', (req, res) => {
-  const p = hubGuard(req, res);
+app.get('/api/hub/map', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
   if (!p) return;
   const n = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
   res.json({ bases: mapNear(hub.state, p.id, n(req.query.x, 0), n(req.query.y, 0), n(req.query.r, 300)) });
-});
+}));
 
-app.get('/api/hub/board', (req, res) => {
-  const p = hubGuard(req, res);
+app.get('/api/hub/board', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
   if (p) res.json({ offers: board(hub.state, p.id, Date.now()) });
-});
+}));
 
-app.post('/api/hub/offers', (req, res) => {
-  const p = hubGuard(req, res);
-  if (p) hubSend(res, postOffer(hub.state, p.id, req.body, Date.now()), (r) => ({ offer: { id: r.offer.id } }));
-});
+app.post('/api/hub/offers', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
+  if (p) await hubSend(res, (s) => postOffer(s, p.id, req.body, Date.now()), (r) => ({ offer: { id: r.offer.id } }));
+}));
 
-app.post('/api/hub/offers/:id/accept', (req, res) => {
-  const p = hubGuard(req, res);
-  if (p) hubSend(res, acceptOffer(hub.state, p.id, req.params.id, Date.now()), (r) => ({ receive: r.receive, pay: r.pay }));
-});
+app.post('/api/hub/offers/:id/accept', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
+  if (p) await hubSend(res, (s) => acceptOffer(s, p.id, req.params.id, Date.now()), (r) => ({ receive: r.receive, pay: r.pay }));
+}));
 
-app.post('/api/hub/offers/:id/cancel', (req, res) => {
-  const p = hubGuard(req, res);
-  if (p) hubSend(res, cancelOffer(hub.state, p.id, req.params.id, Date.now()), () => ({ ok: true }));
-});
+app.post('/api/hub/offers/:id/cancel', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
+  if (p) await hubSend(res, (s) => cancelOffer(s, p.id, req.params.id, Date.now()), () => ({ ok: true }));
+}));
 
-app.post('/api/hub/deliveries/take', (req, res) => {
-  const p = hubGuard(req, res);
+app.post('/api/hub/deliveries/take', hubRoute(async (req, res) => {
+  const p = await hubGuard(req, res);
   if (!p) return;
-  const r = takeDeliveries(hub.state, p.id);
-  hub.set(r.state);
+  const r = await hub.update((s) => takeDeliveries(s, p.id));
+  if ('error' in r) return res.status(400).json({ error: r.error });
   res.json({ deliveries: r.deliveries });
-});
+}));
 
 app.get('/api/health', (_req, res) => {
   res.json({

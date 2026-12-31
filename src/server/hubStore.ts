@@ -1,11 +1,13 @@
 // Keeps the shared galaxy in memory and writes it to a JSON file a moment after each change.
 // One server process owns the file. Hosting that runs several copies, or wipes the disk on
-// restart, needs a database store instead (roadmap item 23).
+// restart, uses the Firestore store in hubFirestore.ts instead (roadmap item 23).
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHubState, loadHubState, type HubState } from './galaxyHub.ts';
+import type { HubBackend, HubChange } from './hubBackend.ts';
 
-export class HubStore {
+export class HubStore implements HubBackend {
+  readonly ready = Promise.resolve();
   state: HubState;
   private file: string;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -19,6 +21,12 @@ export class HubStore {
       console.error('Shared galaxy file could not be read, starting empty:', err);
     }
     this.state = state;
+  }
+
+  async update<R extends { state: HubState }>(change: HubChange<R>): Promise<R | { error: string }> {
+    const r = change(this.state);
+    if (!('error' in r)) this.set(r.state);
+    return r;
   }
 
   /** Applies a change and schedules a save. */

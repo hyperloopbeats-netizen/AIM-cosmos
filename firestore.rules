@@ -1,0 +1,10 @@
+rules_version = '2';
+// The shared galaxy is read and written only by the game server, which uses its own Google Cloud
+// credentials and is not bound by these rules. Browsers and apps get no direct access.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
