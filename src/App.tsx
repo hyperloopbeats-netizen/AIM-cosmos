@@ -2,22 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CosmosWorldEngine, type WorldTelemetry } from './three/worldEngine';
 import { TitleScreen } from './components/TitleScreen';
 import { AtlasView } from './components/AtlasView';
-import { GeneratorsDrawer } from './components/GeneratorsDrawer';
-import { TerrainDesignerModal } from './components/TerrainDesignerModal';
-import { PersonalComputerModal } from './components/PersonalComputerModal';
-import { SurvivalCraftingModal } from './components/SurvivalCraftingModal';
-import { CombatWeaponModal } from './components/CombatWeaponModal';
-import { MiningOpsModal } from './components/MiningOpsModal';
-import { RanchDomesticationModal } from './components/RanchDomesticationModal';
-import { BaseMapModal } from './components/BaseMapModal';
-import { MonsterStudioModal } from './components/MonsterStudioModal';
 import { DualThumbstickControls } from './components/DualThumbstickControls';
-import { MatrixModal } from './components/MatrixModal';
-import { UpgradesDrawer } from './components/UpgradesDrawer';
-import { AgentsDrawer } from './components/AgentsDrawer';
-import { DaemonsDrawer } from './components/DaemonsDrawer';
-import { KernelDrawer } from './components/KernelDrawer';
-import { PauseModal } from './components/PauseModal';
 import { HudShell } from './components/HudShell';
 import {
   distanceBetweenSystems,
@@ -52,10 +37,6 @@ import { launchFuel, quoteTransfer } from './game/orbitalMechanics';
 import { descentProfile, landingFuel } from './game/flightModel';
 import { landingSitesFor, siteAtDir, terrainForSite } from './game/landingSites';
 import { buy as marketBuy, pruneMarket, quoteMarket, sell as marketSell, sellAll as marketSellAll, type MarketState } from './game/market';
-import { TradeTerminalModal } from './components/TradeTerminalModal';
-import { LogisticsModal } from './components/LogisticsModal';
-import { FactionsModal } from './components/FactionsModal';
-import { ColoniesModal } from './components/ColoniesModal';
 import { collectOutput, setSpecialty, stepColonies, type ColonyState } from './game/colonies';
 import {
   assignDaemon,
@@ -70,7 +51,6 @@ import {
   type DaemonOpsState,
   type DaemonPost,
 } from './game/daemonOps';
-import { CrewModal } from './components/CrewModal';
 import {
   CREW,
   addBanter,
@@ -88,11 +68,6 @@ import {
 import { daemonLevel } from './game/daemonOps';
 import { PLANET_RADIUS } from './game/generators';
 import { NAMING_XP, applyPlanetNames, createNames, setName, siteKey, siteName, type NameKind, type NameState } from './game/naming';
-import { ShipCombatModal } from './components/ShipCombatModal';
-import { HubModal } from './components/HubModal';
-import { StationModal } from './components/StationModal';
-import { SignalsModal } from './components/SignalsModal';
-import { OrbitalScanModal } from './components/OrbitalScanModal';
 import { BOARD_LOOT_MULT, applyWalk, spacewalk, walkRefusal } from './game/spacewalk';
 import { pickMood } from './game/music';
 import { PAD_HELP, heldChanges, readPad, type PadHold } from './game/gamepad';
@@ -177,7 +152,6 @@ import {
   type LogisticsState,
 } from './game/logistics';
 import { GATED_STRUCTURES, fireModeAllowed, keystoneAt, keystoneFor, recipeAllowed, structureAllowed, unlockedContent } from './game/keystones';
-import { CodexModal } from './components/CodexModal';
 import {
   createCodex,
   recordBelt,
@@ -294,6 +268,36 @@ import type {
   UpgradeId,
   ViewMode,
 } from './game/types';
+
+import { lazyScreen, preloadScreens } from './lazyModal';
+
+// Screens load on first open (extra item I9).
+const GeneratorsDrawer = lazyScreen(() => import('./components/GeneratorsDrawer').then((m) => m.GeneratorsDrawer));
+const TerrainDesignerModal = lazyScreen(() => import('./components/TerrainDesignerModal').then((m) => m.TerrainDesignerModal));
+const PersonalComputerModal = lazyScreen(() => import('./components/PersonalComputerModal').then((m) => m.PersonalComputerModal));
+const SurvivalCraftingModal = lazyScreen(() => import('./components/SurvivalCraftingModal').then((m) => m.SurvivalCraftingModal));
+const CombatWeaponModal = lazyScreen(() => import('./components/CombatWeaponModal').then((m) => m.CombatWeaponModal));
+const MiningOpsModal = lazyScreen(() => import('./components/MiningOpsModal').then((m) => m.MiningOpsModal));
+const RanchDomesticationModal = lazyScreen(() => import('./components/RanchDomesticationModal').then((m) => m.RanchDomesticationModal));
+const BaseMapModal = lazyScreen(() => import('./components/BaseMapModal').then((m) => m.BaseMapModal));
+const MonsterStudioModal = lazyScreen(() => import('./components/MonsterStudioModal').then((m) => m.MonsterStudioModal));
+const MatrixModal = lazyScreen(() => import('./components/MatrixModal').then((m) => m.MatrixModal));
+const UpgradesDrawer = lazyScreen(() => import('./components/UpgradesDrawer').then((m) => m.UpgradesDrawer));
+const AgentsDrawer = lazyScreen(() => import('./components/AgentsDrawer').then((m) => m.AgentsDrawer));
+const DaemonsDrawer = lazyScreen(() => import('./components/DaemonsDrawer').then((m) => m.DaemonsDrawer));
+const KernelDrawer = lazyScreen(() => import('./components/KernelDrawer').then((m) => m.KernelDrawer));
+const PauseModal = lazyScreen(() => import('./components/PauseModal').then((m) => m.PauseModal));
+const TradeTerminalModal = lazyScreen(() => import('./components/TradeTerminalModal').then((m) => m.TradeTerminalModal));
+const LogisticsModal = lazyScreen(() => import('./components/LogisticsModal').then((m) => m.LogisticsModal));
+const FactionsModal = lazyScreen(() => import('./components/FactionsModal').then((m) => m.FactionsModal));
+const ColoniesModal = lazyScreen(() => import('./components/ColoniesModal').then((m) => m.ColoniesModal));
+const CrewModal = lazyScreen(() => import('./components/CrewModal').then((m) => m.CrewModal));
+const ShipCombatModal = lazyScreen(() => import('./components/ShipCombatModal').then((m) => m.ShipCombatModal));
+const HubModal = lazyScreen(() => import('./components/HubModal').then((m) => m.HubModal));
+const StationModal = lazyScreen(() => import('./components/StationModal').then((m) => m.StationModal));
+const SignalsModal = lazyScreen(() => import('./components/SignalsModal').then((m) => m.SignalsModal));
+const OrbitalScanModal = lazyScreen(() => import('./components/OrbitalScanModal').then((m) => m.OrbitalScanModal));
+const CodexModal = lazyScreen(() => import('./components/CodexModal').then((m) => m.CodexModal));
 
 const trustLevelOf = (crew: CrewState, id: Parameters<typeof memberOf>[1]) => trustLevel(memberOf(crew, id).trust);
 
@@ -1687,6 +1691,14 @@ export default function App() {
     }
     return navLine(navTarget, null, systemNav({ x: systemX, y: systemY }, navTarget, planWarpRoute(navTarget.systemX, navTarget.systemY), rawStats.fuel));
   };
+
+  // Once playing, fetch the other screens in the background (extra item I9).
+  const preloadedRef = useRef(false);
+  useEffect(() => {
+    if (phase !== 'playing' || preloadedRef.current) return;
+    preloadedRef.current = true;
+    preloadScreens();
+  }, [phase]);
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
   const handleCombatAction = useCallback(
