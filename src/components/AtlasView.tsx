@@ -43,6 +43,10 @@ interface AtlasViewProps {
   onRenameSite?: (planetIdx: number, siteId: string, name: string) => void;
   /** Open the orbital scan for a world (extra item E5). */
   onOrbitalScan?: (planetIdx: number) => void;
+  /** Navigation targets (extra item I7). */
+  targetKey?: string | null;
+  onTargetPlanet?: (planetIdx: number) => void;
+  onTargetSystem?: (x: number, y: number, sunIdx: number, name: string) => void;
 }
 
 export function AtlasView({
@@ -69,6 +73,9 @@ export function AtlasView({
   onRenamePlanet,
   onRenameSite,
   onOrbitalScan,
+  targetKey,
+  onTargetPlanet,
+  onTargetSystem,
 }: AtlasViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [centerX, setCenterX] = useState(systemX);
@@ -312,6 +319,15 @@ export function AtlasView({
                 </div>
               </div>
             </div>
+            {!isCurrent && onTargetSystem && (
+              <button
+                type="button"
+                onClick={() => onTargetSystem(selected.cx, selected.cy, Math.floor(selected.seed % selected.sunCount), selected.name)}
+                className="mt-3 w-full py-1.5 text-xs font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                {targetKey === `system:${selected.cx}:${selected.cy}` ? 'Targeted' : 'Set as target'}
+              </button>
+            )}
             {!isCurrent && (
               <button
                 type="button"
@@ -417,6 +433,16 @@ export function AtlasView({
                   >
                     {transferLabelFor?.(idx) ? `Land · ${transferLabelFor(idx)}` : 'Land'}
                   </button>
+                  )}
+                  {onTargetPlanet && idx !== planetIndex && (
+                    <button
+                      type="button"
+                      onClick={() => onTargetPlanet(idx)}
+                      aria-pressed={targetKey === `planet:${p.id}`}
+                      className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer shrink-0 ${targetKey === `planet:${p.id}` ? 'bg-cyan-600 text-white' : 'bg-slate-800 hover:bg-slate-700'}`}
+                    >
+                      Target
+                    </button>
                   )}
                   {onOrbitalScan && p.worldType !== 'gas_giant' && (
                     <button
