@@ -8,6 +8,7 @@ import { sanitizeDaemonOps } from './daemonOps';
 import { sanitizeCrew } from './crew';
 import { sanitizeNames } from './naming';
 import { sanitizeStations } from './stations';
+import { sanitizeSpaceSites } from './spaceSites';
 import type { ResourceBag, SaveData, ShipStats, UpgradeId } from './types';
 import { DEFAULT_SHIP_BLUEPRINT } from './shipDsl';
 import { createInitialCraftedInventory, createInitialSurvival } from './survival';
@@ -129,6 +130,7 @@ export function createDefaultSave(): SaveData {
     crew: { members: {}, banter: [], lastBanterAt: 0 },
     names: { planets: {}, species: {}, sites: {} },
     stations: { active: [], taken: [], done: 0, pirates: 0 },
+    spaceSites: { explored: [] },
   };
 }
 
@@ -182,6 +184,7 @@ export function normalizeSave(parsed: Partial<SaveData>): SaveData {
     crew: sanitizeCrew(parsed.crew),
     names: sanitizeNames(parsed.names),
     stations: sanitizeStations(parsed.stations),
+    spaceSites: sanitizeSpaceSites(parsed.spaceSites),
   };
 }
 

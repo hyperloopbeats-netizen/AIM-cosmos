@@ -91,6 +91,8 @@ import { NAMING_XP, applyPlanetNames, createNames, setName, siteKey, siteName, t
 import { ShipCombatModal } from './components/ShipCombatModal';
 import { HubModal } from './components/HubModal';
 import { StationModal } from './components/StationModal';
+import { SignalsModal } from './components/SignalsModal';
+import { createSpaceSites, exploreSite, markExplored, spaceSites as sitesInSystem, type SiteOutcome, type SpaceSite, type SpaceSitesState } from './game/spaceSites';
 import {
   DOCK_FUEL,
   abandonMission,
@@ -435,6 +437,7 @@ export default function App() {
   // Your own names for discoveries replace the generated ones everywhere (extra item E7).
   const [names, setNames] = useState<NameState>(() => initialSave.names ?? createNames());
   const [stations, setStations] = useState<StationsState>(() => initialSave.stations ?? createStations());
+  const [siteState, setSiteState] = useState<SpaceSitesState>(() => initialSave.spaceSites ?? createSpaceSites());
   const planets = useMemo(() => applyPlanetNames(getBodiesForSun(systemX, systemY, sunIndex), names), [systemX, systemY, sunIndex, names]);
   const safePlanetIndex = Math.min(Math.max(0, planetIndex), Math.max(0, planets.length - 1));
   const planet = planets[safePlanetIndex] ?? planets[0];
@@ -641,6 +644,7 @@ export default function App() {
         crew,
         names,
         stations,
+        spaceSites: siteState,
       });
       if (deltasExternal && persister) void persister.flush(worldDeltas);
       if (!result.ok) {
@@ -663,7 +667,7 @@ export default function App() {
       upgrades, unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint,
       terrainOverride, atmosphereOverride, floraOverride, placedStructures,
       claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon, miningOps, tamedAnimals, animalParts,
-      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, showToast,
+      baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, siteState, showToast,
     ]
   );
 
@@ -867,6 +871,7 @@ export default function App() {
       crew,
       names,
       stations,
+      spaceSites: siteState,
     });
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -882,7 +887,7 @@ export default function App() {
     daemons, saveCurrentState, systemX, systemY, sunIndex, safePlanetIndex, resources, rawStats, upgrades,
     unlockedMatrix, visitedSystems, scannedPlanets, shipBlueprint, terrainOverride, atmosphereOverride,
     floraOverride, placedStructures, claimedGoals, visitedCabin, usedFlight, survival, crafted, weapon,
-    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, showToast,
+    miningOps, tamedAnimals, animalParts, baseRecords, worldDeltas, sideMission, marketState, codex, logistics, factions, ecology, colonies, daemonOps, crew, names, stations, siteState, showToast,
   ]);
 
   const handleImportSave = useCallback(
@@ -1382,6 +1387,47 @@ export default function App() {
       showToast(`Mission complete · +${m.reward} credits`);
     },
     [resources, stations, showToast]
+  );
+
+  // Wrecks and signals in this system (extra item E4).
+  const systemSites = useMemo(() => sitesInSystem(systemX, systemY), [systemX, systemY]);
+  const [lastSite, setLastSite] = useState<{ site: SpaceSite; outcome: SiteOutcome } | null>(null);
+  const handleExploreSite = useCallback(
+    (site: SpaceSite) => {
+      if (siteState.explored.includes(site.id)) return;
+      if (rawStats.fuel < site.fuel) return showToast(`Reaching it needs ${site.fuel} fuel`);
+      const out = exploreSite(site, [Math.random(), Math.random(), Math.random()]);
+      setSiteState((st) => markExplored(st, site.id));
+      let free = Math.max(0, stats.cargoCapacity - cargoUsed);
+      const got: Partial<ResourceBag> = {};
+      for (const [k, v] of Object.entries(out.loot)) {
+        const n = Math.min(free, v ?? 0);
+        if (n > 0) got[k as ResourceId] = n;
+        free -= n;
+      }
+      setResources((r) => {
+        const next = { ...r };
+        for (const [k, v] of Object.entries(got)) next[k as ResourceId] += v ?? 0;
+        return next;
+      });
+      setRawStats((st) => ({
+        ...st,
+        fuel: Number(Math.max(0, st.fuel - site.fuel).toFixed(1)),
+        hull: Math.max(1, st.hull - out.hullDamage),
+        credits: st.credits + out.credits,
+        researchXp: st.researchXp + out.xp,
+      }));
+      setCodex((c) => recordEvent(c, out.lore ? `${site.name}: ${out.lore}` : `Explored ${site.name}.`, Date.now()));
+      const lootText = Object.entries(got).map(([k, v]) => `+${v} ${k}`).join(', ');
+      setLastSite({ site, outcome: { ...out, text: `${out.text}${lootText ? ` (${lootText})` : ''}${out.credits ? ` +${out.credits} credits.` : ''}` } });
+      if (out.kind === 'ambush') {
+        startEncounter(
+          rollEncounter({ systemX, systemY, hazards: { ...spaceHaz, pirateRisk: 1 }, faction: null, standing: 0, roll: 0, roll2: Math.random(), now: Date.now() })
+        );
+      }
+      cosmosAudio.playPickup();
+    },
+    [siteState, rawStats.fuel, stats.cargoCapacity, cargoUsed, showToast, startEncounter, systemX, systemY, spaceHaz]
   );
 
   // One round of ship combat, then rewards or losses when it ends (roadmap item 22).
@@ -2260,6 +2306,7 @@ export default function App() {
     setCrew(createCrew());
     setNames(createNames());
     setStations(createStations());
+    setSiteState(createSpaceSites());
     setShipBlueprint(def.shipBlueprint);
     setPlacedStructures([]);
     setClaimedGoals(new Set());
@@ -2905,6 +2952,18 @@ export default function App() {
       )}
 
       {phase === 'playing' && activeDrawer === 'crew' && <CrewModal crew={crew} onClose={() => setActiveDrawer(null)} />}
+
+      {phase === 'playing' && activeDrawer === 'signals' && (
+        <SignalsModal
+          sites={systemSites}
+          explored={siteState.explored}
+          inSpace={viewMode === 'orbit' || viewMode === 'atlas'}
+          fuel={rawStats.fuel}
+          last={lastSite && systemSites.some((x) => x.id === lastSite.site.id) ? lastSite : null}
+          onExplore={handleExploreSite}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
 
       {phase === 'playing' && activeDrawer === 'station' && (
         <StationModal
